@@ -17,7 +17,7 @@ clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
 clr.AddReference('System')
 
-from System.Windows import WindowState
+from System.Windows import Visibility, WindowState
 from Autodesk.Revit.DB import (
     FilteredElementCollector,
     BuiltInCategory,
@@ -30,6 +30,7 @@ from Autodesk.Revit.UI import TaskDialog
 from bh_Snippets.finish_floors import FloorGenerator
 from bh_Snippets.finish_walls import FinishWallGenerator, basic_wall_types
 from bh_Snippets.room_model_text import RoomModelTextGenerator
+from t3pro.Snippets import _room_geometry as room_geo, _room_revit as room_revit
 
 XAML_FILE = os.path.join(os.path.dirname(__file__), 'Tools', 'RoomToFloor.xaml')
 logger = script.get_logger()
@@ -81,6 +82,8 @@ class RoomToFloorWindow(T3WPFWindow):
         self._all_rooms = []
         self._floor_type_map = {}
         self._wall_type_map = {}
+        self._ceiling_type_map = {}
+        self._railing_type_map = {}
         self._top_level_map = {}
         # Read per window: the module stays loaded while the user switches
         # between a metric and an imperial project.
@@ -90,8 +93,12 @@ class RoomToFloorWindow(T3WPFWindow):
         self._load_rooms()
         self._load_floor_types()
         self._load_wall_types()
+        self._load_ceiling_types()
+        self._load_railing_types()
         self._load_top_constraints()
         self._load_join_priorities()
+        self._sync_ceiling_thickness_field()
+        self._sync_skirting_mode_panels()
         self._update_status()
 
     def _apply_units(self):
@@ -146,8 +153,55 @@ class RoomToFloorWindow(T3WPFWindow):
         self._wall_type_map = basic_wall_types(self._doc)
         for name in sorted(self._wall_type_map.keys()):
             self.cmb_wall_type.Items.Add(name)
+            if getattr(self, "cmb_skirting_wall_type", None) is not None:
+                self.cmb_skirting_wall_type.Items.Add(name)
         if self.cmb_wall_type.Items.Count > 0:
             self.cmb_wall_type.SelectedIndex = 0
+        if getattr(self, "cmb_skirting_wall_type", None) is not None and self.cmb_skirting_wall_type.Items.Count > 0:
+            self.cmb_skirting_wall_type.SelectedIndex = 0
+
+    def _load_ceiling_types(self):
+        self._ceiling_type_map = room_revit.get_ceiling_types(self._doc)
+        cmb = getattr(self, "cmb_ceiling_type", None)
+        if cmb is None:
+            return
+        for name in sorted(self._ceiling_type_map.keys()):
+            cmb.Items.Add(name)
+        if cmb.Items.Count > 0:
+            cmb.SelectedIndex = 0
+
+    def _load_railing_types(self):
+        self._railing_type_map = room_revit.get_railing_types(self._doc)
+        cmb = getattr(self, "cmb_skirting_railing_type", None)
+        if cmb is None:
+            return
+        for name in sorted(self._railing_type_map.keys()):
+            cmb.Items.Add(name)
+        if cmb.Items.Count > 0:
+            cmb.SelectedIndex = 0
+
+    def _sync_ceiling_thickness_field(self):
+        chk = getattr(self, "chk_ceiling_apply_thickness", None)
+        txt = getattr(self, "txt_ceiling_thickness", None)
+        if chk is not None and txt is not None:
+            txt.IsEnabled = bool(chk.IsChecked)
+
+    def ceiling_thickness_toggled(self, sender, e):
+        self._sync_ceiling_thickness_field()
+
+    def _sync_skirting_mode_panels(self):
+        rb_wall = getattr(self, "rb_skirting_wall", None)
+        rb_rail = getattr(self, "rb_skirting_railing", None)
+        pnl_wall = getattr(self, "pnl_skirting_wall", None)
+        pnl_rail = getattr(self, "pnl_skirting_railing", None)
+        if pnl_wall is None or pnl_rail is None or rb_wall is None:
+            return
+        is_wall = bool(rb_wall.IsChecked) and not bool(rb_rail is not None and rb_rail.IsChecked)
+        pnl_wall.Visibility = Visibility.Visible if is_wall else Visibility.Collapsed
+        pnl_rail.Visibility = Visibility.Collapsed if is_wall else Visibility.Visible
+
+    def skirting_mode_changed(self, sender, e):
+        self._sync_skirting_mode_panels()
 
     def _load_top_constraints(self):
         self._top_level_map = {}
@@ -245,8 +299,10 @@ class RoomToFloorWindow(T3WPFWindow):
         do_floor = bool(getattr(self, "chk_enable_floor", None) and self.chk_enable_floor.IsChecked)
         do_text = bool(getattr(self, "chk_room_text_3d", None) and self.chk_room_text_3d.IsChecked)
         do_wall = bool(getattr(self, "chk_enable_wall", None) and self.chk_enable_wall.IsChecked)
-        if not (do_floor or do_text or do_wall):
-            TaskDialog.Show("Room to Object", "Please enable at least one option (Floor, 3D Model Text, or Finish Wall).")
+        do_ceiling = bool(getattr(self, "chk_create_ceiling", None) and self.chk_create_ceiling.IsChecked)
+        do_skirting = bool(getattr(self, "chk_create_skirting", None) and self.chk_create_skirting.IsChecked)
+        if not (do_floor or do_text or do_wall or do_ceiling or do_skirting):
+            TaskDialog.Show("Room to Object", "Please enable at least one option (Floor, 3D Model Text, Finish Wall, Ceiling, or Skirting).")
             return
 
         # --- Validate Floor params ---
@@ -317,6 +373,85 @@ class RoomToFloorWindow(T3WPFWindow):
             jp_lbl = str(self.cmb_join_priority.SelectedItem or "")
             join_priority = self._join_priority_map.get(jp_lbl, "none")
 
+        # --- Validate Ceiling params ---
+        ceiling_opts = None
+        if do_ceiling:
+            ctype_name = self.cmb_ceiling_type.SelectedItem
+            if not ctype_name or ctype_name not in self._ceiling_type_map:
+                TaskDialog.Show("Room to Object", "Please select a ceiling type.")
+                return
+            try:
+                ceil_off_mm = float(str(self.txt_ceiling_offset.Text).strip())
+            except Exception:
+                TaskDialog.Show("Room to Object", "Invalid Ceiling Offset (mm).")
+                return
+            apply_thk = bool(self.chk_ceiling_apply_thickness.IsChecked)
+            ceil_thk_ft = None
+            if apply_thk:
+                try:
+                    ceil_thk_mm = float(str(self.txt_ceiling_thickness.Text).strip())
+                    if ceil_thk_mm <= 0:
+                        raise ValueError("must be > 0")
+                    ceil_thk_ft = room_geo.mm(ceil_thk_mm)
+                except Exception:
+                    TaskDialog.Show("Room to Object", "Ceiling Thickness (mm) must be a positive number.")
+                    return
+            ceiling_opts = {
+                "ceiling_type": self._ceiling_type_map[ctype_name],
+                "height_offset_ft": room_geo.mm(ceil_off_mm),
+                "apply_thickness": apply_thk,
+                "thickness_ft": ceil_thk_ft,
+            }
+
+        # --- Validate Skirting params ---
+        skirting_opts = None
+        if do_skirting:
+            skip_doors = bool(self.chk_skirting_skip_doors.IsChecked)
+            use_finish_sk = bool(self.chk_room_finish.IsChecked)
+            if bool(self.rb_skirting_wall.IsChecked):
+                sk_wname = self.cmb_skirting_wall_type.SelectedItem
+                if not sk_wname or sk_wname not in self._wall_type_map:
+                    TaskDialog.Show("Room to Object", "Please select a skirting wall type.")
+                    return
+                try:
+                    sk_h_mm = float(str(self.txt_skirting_height.Text).strip())
+                    if sk_h_mm <= 0:
+                        raise ValueError("must be > 0")
+                except Exception:
+                    TaskDialog.Show("Room to Object", "Skirting Height (mm) must be a positive number.")
+                    return
+                try:
+                    sk_base_mm = float(str(self.txt_skirting_base_offset.Text).strip())
+                except Exception:
+                    TaskDialog.Show("Room to Object", "Invalid Skirting Base Offset (mm).")
+                    return
+                skirting_opts = {
+                    "mode": "wall",
+                    "wall_type": self._wall_type_map[sk_wname],
+                    "height_ft": room_geo.mm(sk_h_mm),
+                    "base_offset_ft": room_geo.mm(sk_base_mm),
+                    "skip_doors": skip_doors,
+                    "join_host": bool(self.chk_skirting_join_host.IsChecked),
+                    "use_finish": use_finish_sk,
+                }
+            else:
+                sk_rname = self.cmb_skirting_railing_type.SelectedItem
+                if not sk_rname or sk_rname not in self._railing_type_map:
+                    TaskDialog.Show("Room to Object", "Please select a skirting railing type.")
+                    return
+                try:
+                    sk_rail_off_mm = float(str(self.txt_skirting_railing_offset.Text).strip())
+                except Exception:
+                    TaskDialog.Show("Room to Object", "Invalid Skirting Railing Base Offset (mm).")
+                    return
+                skirting_opts = {
+                    "mode": "railing",
+                    "railing_type": self._railing_type_map[sk_rname],
+                    "base_offset_ft": room_geo.mm(sk_rail_off_mm),
+                    "skip_doors": skip_doors,
+                    "use_finish": use_finish_sk,
+                }
+
         room_elems = [r.Element for r in selected_rooms]
         total_steps = (len(room_elems) if do_floor else 0) + (len(room_elems) if do_wall else 0)
         if total_steps < 1:
@@ -384,9 +519,26 @@ class RoomToFloorWindow(T3WPFWindow):
             except Exception as ex:
                 text_err = " (Error: {})".format(ex)
 
+        # --- Auto Ceiling & Skirting ---
+        cs_res = None
+        if (do_ceiling or do_skirting) and not cancelled:
+            try:
+                cs_res = room_revit.run_room_ceiling_and_skirting(
+                    self._doc, room_elems, ceiling_opts=ceiling_opts, skirting_opts=skirting_opts
+                )
+            except Exception as ex:
+                cs_res = {
+                    "ceilings": [], "skirting": [],
+                    "skirting_mode": skirting_opts["mode"] if skirting_opts else None,
+                    "ceiling_errors": [str(ex)] if do_ceiling else [],
+                    "skirting_errors": [str(ex)] if do_skirting else [],
+                    "notes": [],
+                }
+
         # Select created elements
         all_ids = []
-        for elem in list(new_floors) + list(new_walls) + list(new_texts):
+        extra_elems = (cs_res["ceilings"] + cs_res["skirting"]) if cs_res else []
+        for elem in list(new_floors) + list(new_walls) + list(new_texts) + list(extra_elems):
             try:
                 if elem is not None and elem.IsValidObject:
                     all_ids.append(elem.Id)
@@ -421,6 +573,24 @@ class RoomToFloorWindow(T3WPFWindow):
             if join_priority in ("floor", "wall"):
                 prio_txt = "Floor cuts Wall" if join_priority == "floor" else "Wall cuts Floor"
                 lines.append("  + Join ({}): {} pairs joined".format(prio_txt, joined_cnt))
+        if cs_res and not cancelled:
+            if do_ceiling:
+                c_cnt = len(cs_res["ceilings"])
+                c_errs = cs_res["ceiling_errors"]
+                line = "- Ceiling: {} created".format(c_cnt)
+                if c_errs:
+                    line += " ({} errors)".format(len(c_errs))
+                lines.append(line)
+            if do_skirting:
+                s_cnt = len(cs_res["skirting"])
+                s_errs = cs_res["skirting_errors"]
+                s_lbl = "Railing" if cs_res.get("skirting_mode") == "railing" else "Wall"
+                line = "- Skirting ({}): {} created".format(s_lbl, s_cnt)
+                if s_errs:
+                    line += " ({} errors)".format(len(s_errs))
+                lines.append(line)
+            for note in cs_res.get("notes", []):
+                lines.append("  * {}".format(note))
 
         TaskDialog.Show("Room to Object", "\n".join(lines))
         self.Close()

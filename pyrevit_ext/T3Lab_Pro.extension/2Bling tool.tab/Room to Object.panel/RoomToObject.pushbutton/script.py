@@ -57,7 +57,13 @@ except NameError:
         reload = None
 
 if reload:
-    for _m in ('bh_Snippets.room_model_text', 'bh_Snippets.finish_walls', 'bh_GUI.RoomToFloorDialog'):
+    for _m in (
+        'bh_Snippets.room_model_text',
+        'bh_Snippets.finish_walls',
+        't3pro.Snippets._room_geometry',
+        't3pro.Snippets._room_revit',
+        'bh_GUI.RoomToFloorDialog',
+    ):
         if _m in sys.modules:
             reload(sys.modules[_m])
 

@@ -1911,7 +1911,7 @@
                                 </Border>
 
                                 <!-- 3. FINISH WALL -->
-                                <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,6">
+                                <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,10">
                                     <StackPanel>
                                         <CheckBox x:Name="chk_enable_wall" Content="3. FINISH WALL" FontWeight="SemiBold" Style="{StaticResource T3.CheckBox}" IsChecked="True" Margin="0,0,0,8"/>
                                         <TextBlock Text="WALL TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
@@ -1953,6 +1953,65 @@
                                         <ComboBox x:Name="cmb_join_priority" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,6"/>
                                         <TextBlock Style="{StaticResource T3.Caption}" TextWrapping="Wrap"
                                                    Text="Location line follows the Room boundary (Finish Face: Exterior); wall thickness extends inward into the Room."/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 4. CEILING -->
+                                <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <CheckBox x:Name="chk_create_ceiling" Content="4. CEILING" FontWeight="SemiBold" Style="{StaticResource T3.CheckBox}" IsChecked="False" Margin="0,0,0,8"/>
+                                        <TextBlock Text="CEILING TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="cmb_ceiling_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
+                                        <TextBlock Text="CEILING OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="txt_ceiling_offset" Text="2700" Style="{StaticResource T3.TextBox}" Margin="0,0,0,8"/>
+                                        <CheckBox x:Name="chk_ceiling_apply_thickness" Content="Apply ceiling thickness" Style="{StaticResource T3.CheckBox}" IsChecked="False" Click="ceiling_thickness_toggled" Margin="0,0,0,6"/>
+                                        <TextBlock Text="CEILING HEIGHT / THICKNESS (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="txt_ceiling_thickness" Text="100" Style="{StaticResource T3.TextBox}" IsEnabled="False"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 5. SKIRTING -->
+                                <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,6">
+                                    <StackPanel>
+                                        <CheckBox x:Name="chk_create_skirting" Content="5. SKIRTING" FontWeight="SemiBold" Style="{StaticResource T3.CheckBox}" IsChecked="False" Margin="0,0,0,8"/>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <RadioButton x:Name="rb_skirting_wall" Grid.Column="0" GroupName="SkirtingMode" Content="By Wall" Style="{StaticResource T3.RadioButton}" IsChecked="True" Checked="skirting_mode_changed"/>
+                                            <RadioButton x:Name="rb_skirting_railing" Grid.Column="1" GroupName="SkirtingMode" Content="By Railing" Style="{StaticResource T3.RadioButton}" Checked="skirting_mode_changed"/>
+                                        </Grid>
+
+                                        <StackPanel x:Name="pnl_skirting_wall" Visibility="Visible" Margin="0,0,0,8">
+                                            <TextBlock Text="WALL TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                            <ComboBox x:Name="cmb_skirting_wall_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="8"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="HEIGHT (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                    <TextBox x:Name="txt_skirting_height" Text="100" Style="{StaticResource T3.TextBox}"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2">
+                                                    <TextBlock Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                    <TextBox x:Name="txt_skirting_base_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
+                                                </StackPanel>
+                                            </Grid>
+                                            <CheckBox x:Name="chk_skirting_join_host" Content="Join with host wall" Style="{StaticResource T3.CheckBox}" IsChecked="False" Margin="0,8,0,0"/>
+                                        </StackPanel>
+
+                                        <StackPanel x:Name="pnl_skirting_railing" Visibility="Collapsed" Margin="0,0,0,8">
+                                            <TextBlock Text="RAILING TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                            <ComboBox x:Name="cmb_skirting_railing_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
+                                            <TextBlock Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                            <TextBox x:Name="txt_skirting_railing_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
+                                        </StackPanel>
+
+                                        <CheckBox x:Name="chk_skirting_skip_doors" Content="Skip door openings" Style="{StaticResource T3.CheckBox}" IsChecked="True"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
