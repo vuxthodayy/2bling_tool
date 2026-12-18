@@ -1,0 +1,8 @@
+title: "CAD to\nElements Pro"
+tooltip: "Convert CAD linework into walls, doors, floors, ceilings, rooms, columns, beams, grids, lines or MEP runs."
+description: |
+  Pick an imported or linked DWG and a level, choose what to create on the left rail,
+  tick the CAD layers that hold it, then review sizes before anything is created.
+  Includes upgraded geometry pairing, Wall Thickness Picker, Join Wall, and Doors placement.
+author: "2Bling tool (based on T3Lab)"
+version: "2.1.0"

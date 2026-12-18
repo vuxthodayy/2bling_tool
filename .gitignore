@@ -1,0 +1,24 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime logs & exported test data
+logs/
+Export_Floors/
+
+# Revit & CAD heavy/temp files (keep repo lightweight)
+*.rvt
+*.rfa
+*.rte
+*.dwg
+*.dxf
+*.000*.rvt
+*.000*.rfa
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,10 @@
+{
+    "builtin": "False",
+    "default_enabled": "True",
+    "type": "extension",
+    "rocket_mode_compatible": "True",
+    "name": "2Bling tool",
+    "description": "2Bling tool for Revit 2026: CAD to Elements Pro & Room to Object (based on T3Lab, GPLv3)",
+    "author": "2Bling tool (based on T3Lab)",
+    "dependencies": []
+}

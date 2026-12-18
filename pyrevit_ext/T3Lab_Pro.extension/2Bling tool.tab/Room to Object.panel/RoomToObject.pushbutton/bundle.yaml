@@ -1,0 +1,9 @@
+title: "Room to\nObject"
+tooltip: "Create 3 objects from Rooms: (1) Finish Floor, (2) 3D Model Text from Room Name, (3) Inward Finish Walls with Floor/Wall join priority."
+description: |
+  Room to Object tool:
+  1. Create Finish or Structural Floors from Room boundaries.
+  2. Place 3D Model Text from Room Name at room center (custom Host Offset, Size, 3D Depth).
+  3. Create Finish Walls along Room boundaries (inward thickness, Base/Top offsets, Join priority).
+author: "2Bling tool (based on T3Lab)"
+version: "3.0.0"
