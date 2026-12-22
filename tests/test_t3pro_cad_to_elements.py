@@ -477,13 +477,25 @@ class TestT3ProCADToElements(unittest.TestCase):
         self.assertEqual(len(filtered), 2)
 
     def test_19_room_to_object_panel_and_isolation(self):
-        """Test 19: Both buttons sit on 2Bling tool.tab and bh_* stays isolated from t3pro."""
+        """Test 19: Both buttons sit in Tools.panel (blank title), old panels gone, logos synced, bh_* isolated."""
         tab_dir = os.path.join(EXT_ROOT, "2Bling tool.tab")
-        cad_dir = os.path.join(tab_dir, "Model & Datum.panel", "CADToElementsPro.pushbutton")
-        pb_dir = os.path.join(tab_dir, "Room to Object.panel", "RoomToObject.pushbutton")
+        tools_dir = os.path.join(tab_dir, "Tools.panel")
+        cad_dir = os.path.join(tools_dir, "CADToElementsPro.pushbutton")
+        pb_dir = os.path.join(tools_dir, "RoomToObject.pushbutton")
+        self.assertFalse(os.path.exists(os.path.join(tab_dir, "Model & Datum.panel")))
+        self.assertFalse(os.path.exists(os.path.join(tab_dir, "Room to Object.panel")))
         self.assertTrue(os.path.isfile(os.path.join(cad_dir, "script.py")))
         self.assertTrue(os.path.isfile(os.path.join(pb_dir, "script.py")))
         self.assertTrue(os.path.isfile(os.path.join(pb_dir, "bundle.yaml")))
+        with open(os.path.join(tools_dir, "bundle.yaml"), "r", encoding="utf-8") as fh:
+            byaml = fh.read()
+        self.assertIn('title: " "', byaml)
+        self.assertLess(byaml.index("CADToElementsPro"), byaml.index("RoomToObject"))
+        # Logo files in t3pro/GUI match bh_GUI
+        for fn in ("T3Lab_logo_tight.png", "T3Lab_logo.png"):
+            with open(os.path.join(LIB_DIR, "bh_GUI", fn), "rb") as f1, \
+                 open(os.path.join(LIB_DIR, "t3pro", "GUI", fn), "rb") as f2:
+                self.assertEqual(f1.read(), f2.read())
         self.assertTrue(os.path.isfile(os.path.join(EXT_ROOT, "LICENSE")))
         rto_xaml = os.path.join(LIB_DIR, "bh_GUI", "Tools", "RoomToFloor.xaml")
         ET.parse(rto_xaml)
