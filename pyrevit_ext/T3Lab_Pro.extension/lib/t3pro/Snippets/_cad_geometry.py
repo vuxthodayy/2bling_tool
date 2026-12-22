@@ -67,6 +67,9 @@ MODES = [
     dict(key="door", title="Doors",
          desc="Place single and double doors on existing walls from CAD door swings.",
          verb="Place Doors", count_kind="curves", ai_label="Doors / Door swings"),
+    dict(key="window", title="Windows",
+         desc="Place windows on existing walls from CAD window lines (skips doors & sliding panels).",
+         verb="Place Windows", count_kind="curves", ai_label="Windows"),
     dict(key="floor", title="Floors",
          desc="Turn closed outlines into floors; outlines inside outlines become openings.",
          verb="Create Floors", count_kind="loops", ai_label="Floors / Slabs"),
@@ -1859,24 +1862,7 @@ def detect_doors_from_cad(walls_data, door_arcs, door_segments=None,
                     continue
 
                 par_members = [m for m in members if m[4]]
-                # Check 1: staggered panels (2+ parallel segments at distinct perp offsets >= 15mm, len 35%-70% of span)
-                panel_cands = [m for m in par_members if 0.35 * span <= (m[1] - m[0]) <= 0.70 * span]
-                has_staggered = False
-                for pi in range(len(panel_cands)):
-                    for pj in range(pi + 1, len(panel_cands)):
-                        if abs(panel_cands[pi][2] - panel_cands[pj][2]) >= mm(15):
-                            # Check overlap or continuation along span
-                            if max(panel_cands[pi][0], panel_cands[pj][0]) <= min(panel_cands[pi][1], panel_cands[pj][1]) + mm(150):
-                                has_staggered = True
-                                break
-                    if has_staggered:
-                        break
-
-                # Check 2: sliding arrow (pair of short angled lines 10-45 deg near opening)
-                near_arrows = [ar for ar in arrow_recs if not (ar[1] < lo - mm(200) or ar[0] > hi + mm(200))]
-                has_arrow = len(near_arrows) >= 2
-
-                if has_staggered or has_arrow:
+                if _is_sliding_cluster(par_members, arrow_recs, lo, hi, span):
                     cx, cy = w["x0"] + dx * t_center, w["y0"] + dy * t_center
                     candidates.append({
                         "kind": "sliding",
@@ -1908,5 +1894,159 @@ def detect_doors_from_cad(walls_data, door_arcs, door_segments=None,
                             "span_mm": round(to_mm(span), 1),
                             "reason": "possible_window_full_span_lines",
                         })
+
+    return candidates, stats
+
+
+def _is_sliding_cluster(par_members, arrow_recs, lo, hi, span):
+    """True when a wall-aligned segment cluster exhibits staggered sliding panels or sliding arrows."""
+    panel_cands = [m for m in par_members if 0.35 * span <= (m[1] - m[0]) <= 0.70 * span]
+    for pi in range(len(panel_cands)):
+        for pj in range(pi + 1, len(panel_cands)):
+            if abs(panel_cands[pi][2] - panel_cands[pj][2]) >= mm(15):
+                if max(panel_cands[pi][0], panel_cands[pj][0]) <= min(panel_cands[pi][1], panel_cands[pj][1]) + mm(150):
+                    return True
+    near_arrows = [ar for ar in arrow_recs if not (ar[1] < lo - mm(200) or ar[0] > hi + mm(200))]
+    return len(near_arrows) >= 2
+
+
+def detect_windows_from_cad(walls_data, window_segments, door_arcs=None,
+                            min_width_mm=400.0, max_width_mm=4000.0,
+                            max_wall_dist=None, snap_mode="step50"):
+    """Detect windows on existing straight walls from parallel full-span CAD segments.
+
+    Excludes openings overlapping swing doors (`door_arcs`) or staggered/arrow sliding doors.
+    Returns (candidates, stats).
+    """
+    max_dist = mm(150) if max_wall_dist is None else max_wall_dist
+    skipped_log = []
+    stats = {
+        "segments_scanned": len(window_segments or ()),
+        "windows": 0,
+        "skipped_doors_or_sliding": 0,
+        "debug_skipped_doors_or_sliding": skipped_log,
+    }
+    if not walls_data or not window_segments:
+        return [], stats
+
+    walls = []
+    for w in walls_data:
+        dx = w["x1"] - w["x0"]
+        dy = w["y1"] - w["y0"]
+        L_w = math.hypot(dx, dy)
+        if L_w < mm(200):
+            continue
+        ux, uy = dx / L_w, dy / L_w
+        walls.append((w, ux, uy, -uy, ux, L_w))
+    if not walls:
+        return [], stats
+
+    # Exclude swing door regions when door_arcs are present on the same layer(s)
+    occupied = {}
+    if door_arcs:
+        door_cands, _dstats = detect_doors_from_cad(
+            walls_data, door_arcs, detect_sliding=False, snap_mode=snap_mode
+        )
+        for dc in door_cands:
+            half = dc["raw_width_ft"] / 2.0 + mm(100)
+            occupied.setdefault(dc["wall_id"], []).append((dc["t_center"] - half, dc["t_center"] + half))
+
+    cos_par = 0.95
+    cos_arrow_max = math.cos(math.radians(10.0))
+    cos_arrow_min = math.cos(math.radians(45.0))
+    per_wall_data = {}
+
+    for s in window_segments:
+        slen = seg_length(s)
+        if slen < TOL or slen > mm(max_width_mm + 200.0):
+            continue
+        sdx, sdy = (s[2] - s[0]) / slen, (s[3] - s[1]) / slen
+        for w, dx, dy, nx, ny, L_w in walls:
+            hw = float(w.get("width") or 0.0) / 2.0
+            tol_panel = hw + max_dist
+            tol_arrow = hw + mm(350)
+            va_x, va_y = s[0] - w["x0"], s[1] - w["y0"]
+            vb_x, vb_y = s[2] - w["x0"], s[3] - w["y0"]
+            pa = va_x * nx + va_y * ny
+            pb = vb_x * nx + vb_y * ny
+            max_p = max(abs(pa), abs(pb))
+            if max_p > tol_arrow:
+                continue
+            ta, tb = va_x * dx + va_y * dy, vb_x * dx + vb_y * dy
+            lo, hi = (ta, tb) if ta <= tb else (tb, ta)
+            if hi < 0.0 or lo > L_w:
+                continue
+            lo_c, hi_c = max(0.0, lo), min(L_w, hi)
+            dot_w = abs(sdx * dx + sdy * dy)
+            rec = per_wall_data.setdefault(w["id"], [w, dx, dy, nx, ny, L_w, [], []])
+            if max_p <= tol_panel:
+                rec[6].append((lo_c, hi_c, 0.5 * (pa + pb), slen, dot_w >= cos_par))
+            if mm(30) <= slen <= mm(250) and cos_arrow_min <= dot_w <= cos_arrow_max:
+                rec[7].append((lo_c, hi_c))
+            break
+
+    candidates = []
+    for wid, (w, dx, dy, nx, ny, L_w, seg_recs, arrow_recs) in per_wall_data.items():
+        if not seg_recs:
+            continue
+        seg_recs.sort(key=lambda r: (r[0], r[1]))
+        clusters = []
+        for r in seg_recs:
+            lo, hi = r[0], r[1]
+            if not clusters or lo > clusters[-1][1] + mm(150):
+                clusters.append([lo, hi, [r]])
+            else:
+                clusters[-1][1] = max(clusters[-1][1], hi)
+                clusters[-1][2].append(r)
+
+        for lo, hi, members in clusters:
+            span = hi - lo
+            t_center = 0.5 * (lo + hi)
+            if span < mm(min_width_mm) or span > mm(max_width_mm):
+                continue
+            if t_center < mm(50) or t_center > L_w - mm(50):
+                continue
+            cx, cy = w["x0"] + dx * t_center, w["y0"] + dy * t_center
+
+            # Skip if overlapping a swing door arc on this wall
+            if any(not (hi <= o_lo or lo >= o_hi) for o_lo, o_hi in occupied.get(wid, ())):
+                stats["skipped_doors_or_sliding"] += 1
+                skipped_log.append({
+                    "wall_id": wid,
+                    "x_mm": round(to_mm(cx), 1),
+                    "y_mm": round(to_mm(cy), 1),
+                    "span_mm": round(to_mm(span), 1),
+                    "reason": "overlaps_swing_door",
+                })
+                continue
+
+            par_members = [m for m in members if m[4]]
+            if _is_sliding_cluster(par_members, arrow_recs, lo, hi, span):
+                stats["skipped_doors_or_sliding"] += 1
+                skipped_log.append({
+                    "wall_id": wid,
+                    "x_mm": round(to_mm(cx), 1),
+                    "y_mm": round(to_mm(cy), 1),
+                    "span_mm": round(to_mm(span), 1),
+                    "reason": "sliding_door_pattern",
+                })
+                continue
+
+            full_span = [m for m in par_members if (m[1] - m[0]) >= 0.80 * span]
+            if not full_span:
+                continue
+
+            candidates.append({
+                "kind": "window",
+                "wall_id": wid,
+                "wall_width_mm": round(to_mm(float(w.get("width") or 0.0)), 1),
+                "wall_dir": (dx, dy),
+                "cx": cx,
+                "cy": cy,
+                "raw_width_ft": span,
+                "width_mm": snap_door_width_mm(to_mm(span), snap_mode),
+                "t_center": t_center,
+            })
+            stats["windows"] += 1
 
     return candidates, stats

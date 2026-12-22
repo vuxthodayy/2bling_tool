@@ -226,6 +226,11 @@ def get_door_types(doc):
     return get_symbols(doc, DB.BuiltInCategory.OST_Doors)
 
 
+def get_window_types(doc):
+    """FamilySymbols of OST_Windows, labelled 'Family : Type'."""
+    return get_symbols(doc, DB.BuiltInCategory.OST_Windows)
+
+
 def get_line_styles(doc):
     out = []
     try:
@@ -1418,6 +1423,306 @@ def create_doors(doc, items, level, single_sym, double_sym, sliding_sym=None,
         "skipped_windows": list(ctx.get("skipped_windows_list") or ()),
     }
     log_path = _write_door_debug_log(debug_payload)
+    if log_path:
+        result.notes.append(u"Debug log: {}".format(log_path))
+    return result
+
+
+# ── Windows ──
+
+WINDOW_WIDTH_BIPS = (
+    DB.BuiltInParameter.WINDOW_WIDTH,
+    DB.BuiltInParameter.FAMILY_WIDTH_PARAM,
+)
+WINDOW_WIDTH_NAMES = ("Width", "Rough Width", "W", "b")
+WINDOW_HEIGHT_BIPS = (
+    DB.BuiltInParameter.WINDOW_HEIGHT,
+    DB.BuiltInParameter.FAMILY_HEIGHT_PARAM,
+)
+WINDOW_HEIGHT_NAMES = ("Height", "Rough Height", "H", "h")
+
+
+def window_read_width(elem):
+    return _read_double_param(elem, WINDOW_WIDTH_BIPS, WINDOW_WIDTH_NAMES)
+
+
+def window_type_has_writable_width(symbol):
+    for bip in WINDOW_WIDTH_BIPS:
+        try:
+            p = symbol.get_Parameter(bip)
+            if p is not None and not p.IsReadOnly and p.StorageType == DB.StorageType.Double:
+                return True
+        except Exception:
+            pass
+    for n in WINDOW_WIDTH_NAMES:
+        try:
+            p = symbol.LookupParameter(n)
+            if p is not None and not p.IsReadOnly and p.StorageType == DB.StorageType.Double:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _existing_window_points(doc, wall):
+    pts = []
+    try:
+        win_bic = eid_value(DB.BuiltInCategory.OST_Windows)
+        for ins_id in wall.FindInserts(True, False, False, False):
+            el = doc.GetElement(ins_id)
+            if el is None:
+                continue
+            cat = getattr(el, "Category", None)
+            if cat is None or eid_value(cat.Id) != win_bic:
+                continue
+            loc = getattr(el, "Location", None)
+            pt = getattr(loc, "Point", None) if loc is not None else None
+            if pt is not None:
+                pts.append((float(pt.X), float(pt.Y)))
+    except Exception as ex:
+        _log_op_error(u"_existing_window_points(wall={})".format(eid_value(wall.Id)), ex)
+    return pts
+
+
+def _write_window_debug_log(payload):
+    try:
+        log_path = get_log_path("window_run_debug.json")
+        with open(log_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        return log_path
+    except Exception:
+        return None
+
+
+def _preflight_validate_window_type(doc, base_symbol, width_mm, height_mm, cache):
+    """Validate/create a window type in its own short transaction with silent rollback on error.
+
+    Returns (symbol, is_instance_sized, error_msg_or_None).
+    """
+    fam_id = eid_value(base_symbol.Family.Id)
+    key = (fam_id, int(width_mm), int(round(height_mm)))
+    if key in cache:
+        return cache[key][0], cache[key][1], None
+
+    tname = u"{} - {}x{}mm".format(elem_name(base_symbol), int(width_mm), int(round(height_mm)))
+    for s in _family_symbols(doc, base_symbol):
+        if elem_name(s) == tname:
+            w_ft = window_read_width(s)
+            if w_ft is not None and abs(geo.to_mm(w_ft) - float(width_mm)) <= 1.0:
+                cache[key] = (s, False)
+                return s, False, None
+
+    if not window_type_has_writable_width(base_symbol):
+        cache[key] = (base_symbol, True)
+        return base_symbol, True, None
+
+    _DOOR_VAL_ERRORS["errors"] = []
+    dup_sym = None
+    is_inst = False
+    err_msg = None
+    with disposing(DB.Transaction(doc, "T3Lab Pro: Validate Window Type")) as t:
+        t.Start()
+        try:
+            opts = t.GetFailureHandlingOptions()
+            opts.SetFailuresPreprocessor(T3ProSilentRollbackOnError())
+            opts.SetClearAfterRollback(True)
+            t.SetFailureHandlingOptions(opts)
+        except Exception:
+            pass
+        try:
+            dup = base_symbol.Duplicate(tname)
+            w_ok = _write_double_param(dup, WINDOW_WIDTH_BIPS, WINDOW_WIDTH_NAMES, geo.mm(width_mm))
+            if not w_ok:
+                try:
+                    doc.Delete(dup.Id)
+                except Exception as ex:
+                    _log_op_error(u"_preflight_validate_window_type.Delete({})".format(tname), ex)
+                dup_sym = base_symbol
+                is_inst = True
+            else:
+                _write_double_param(dup, WINDOW_HEIGHT_BIPS, WINDOW_HEIGHT_NAMES, geo.mm(height_mm))
+                doc.Regenerate()
+                dup_sym = dup
+        except Exception as ex:
+            err_msg = str(ex).strip().splitlines()[0] if str(ex).strip() else type(ex).__name__
+        if err_msg is not None:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+            return None, False, err_msg
+        status = t.Commit()
+        if status != DB.TransactionStatus.Committed or dup_sym is None:
+            reason = ("; ".join(_DOOR_VAL_ERRORS["errors"][:2])
+                      if _DOOR_VAL_ERRORS["errors"]
+                      else u"Transaction status: {}".format(status))
+            return None, False, reason
+
+    cache[key] = (dup_sym, is_inst)
+    return dup_sym, is_inst, None
+
+
+def create_windows(doc, items, level, base_sym, height_ft=None, sill_ft=None,
+                   match_width=True, skip_existing=True, progress=None,
+                   debug_context=None):
+    """Place windows on host walls in one TransactionGroup (1 Ctrl+Z):
+    Phase 1: Pre-flight validate/create types silently (no Error dialog).
+    Phase 2: Place valid windows, set sill height, write window_run_debug.json.
+    """
+    result = RunResult("windows")
+    height_ft = geo.mm(1400) if height_ft is None else height_ft
+    sill_ft = geo.mm(900) if sill_ft is None else sill_ft
+    height_mm = geo.to_mm(height_ft)
+    dup_tol = geo.mm(300)
+    cache = {}
+    failed_types = []
+    bad_type_keys = set()
+    failed_instances = []
+    placed_debug = []
+
+    with disposing(DB.TransactionGroup(doc, "T3Lab Pro: CAD to Windows")) as grp:
+        grp.Start()
+
+        if match_width and base_sym is not None:
+            seen_widths = set()
+            for item in items:
+                w_mm = int(item["width_mm"])
+                if w_mm in seen_widths:
+                    continue
+                seen_widths.add(w_mm)
+                sym, _is_inst, err_msg = _preflight_validate_window_type(
+                    doc, base_sym, w_mm, height_mm, cache
+                )
+                if sym is None:
+                    bad_type_keys.add(w_mm)
+                    failed_types.append({
+                        "base_family": elem_name(base_sym),
+                        "width_mm": w_mm,
+                        "height_mm": round(height_mm, 1),
+                        "error": err_msg,
+                        "suggestion": "Try a simpler fixed window family or check minimum family width.",
+                    })
+
+        def body():
+            z = level.Elevation
+            wall_cache = {}
+            existing_by_wall = {}
+            for i, item in enumerate(items):
+                _tick(progress, i, len(items))
+                if base_sym is None:
+                    result.skipped += 1
+                    continue
+                w_mm = int(item["width_mm"])
+                if match_width and w_mm in bad_type_keys:
+                    result.skipped += 1
+                    continue
+
+                wid = item["wall_id"]
+                if wid not in wall_cache:
+                    wall_cache[wid] = doc.GetElement(make_eid(wid))
+                host_wall = wall_cache[wid]
+                if host_wall is None:
+                    result.fail()
+                    continue
+
+                wall_w_mm = item.get("wall_width_mm")
+                if wall_w_mm is None:
+                    try:
+                        wall_w_mm = round(geo.to_mm(host_wall.WallType.Width), 1)
+                    except Exception:
+                        wall_w_mm = 0.0
+
+                cx, cy = item["cx"], item["cy"]
+                if skip_existing:
+                    if wid not in existing_by_wall:
+                        existing_by_wall[wid] = _existing_window_points(doc, host_wall)
+                    if any(math.hypot(cx - ex, cy - ey) < dup_tol for ex, ey in existing_by_wall[wid]):
+                        result.skipped += 1
+                        continue
+
+                try:
+                    if match_width:
+                        ckey = (eid_value(base_sym.Family.Id), w_mm, int(round(height_mm)))
+                        sym, is_inst_sized = cache.get(ckey, (base_sym, False))
+                    else:
+                        sym, is_inst_sized = base_sym, False
+                    _ensure_active(doc, sym)
+                    inst = doc.Create.NewFamilyInstance(
+                        DB.XYZ(cx, cy, z + float(sill_ft)), sym, host_wall, level,
+                        DB.Structure.StructuralType.NonStructural,
+                    )
+                    if inst is None:
+                        result.fail()
+                        failed_instances.append({
+                            "x_mm": round(geo.to_mm(cx), 1),
+                            "y_mm": round(geo.to_mm(cy), 1),
+                            "width_mm": w_mm,
+                            "host_wall_width_mm": wall_w_mm,
+                            "error": "NewFamilyInstance returned None",
+                        })
+                        continue
+                    _set_param(inst, DB.BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, float(sill_ft))
+                    if is_inst_sized and match_width:
+                        _write_double_param(inst, WINDOW_WIDTH_BIPS, WINDOW_WIDTH_NAMES, geo.mm(w_mm))
+                        _write_double_param(inst, WINDOW_HEIGHT_BIPS, WINDOW_HEIGHT_NAMES, height_ft)
+                    if skip_existing:
+                        existing_by_wall.setdefault(wid, []).append((cx, cy))
+                    result.created += 1
+                    result.created_ids.append(inst.Id)
+                    placed_debug.append({
+                        "x_mm": round(geo.to_mm(cx), 1),
+                        "y_mm": round(geo.to_mm(cy), 1),
+                        "width_mm": w_mm,
+                        "sill_mm": round(geo.to_mm(sill_ft), 1),
+                        "height_mm": round(height_mm, 1),
+                        "wall_width_mm": wall_w_mm,
+                    })
+                except Exception as ex:
+                    result.fail(ex)
+                    msg = str(ex).strip().splitlines()[0] if str(ex).strip() else type(ex).__name__
+                    _log_op_error(u"create_windows.NewFamilyInstance(w={}mm)".format(w_mm), ex)
+                    failed_instances.append({
+                        "x_mm": round(geo.to_mm(cx), 1),
+                        "y_mm": round(geo.to_mm(cy), 1),
+                        "width_mm": w_mm,
+                        "host_wall_width_mm": wall_w_mm,
+                        "error": msg,
+                    })
+
+        run_transaction(doc, "T3Lab Pro: Place Windows", body, result)
+        if result.created > 0:
+            grp.Assimilate()
+        else:
+            grp.RollBack()
+
+    if failed_types:
+        names = u", ".join(u"{}mm".format(ft["width_mm"]) for ft in failed_types[:5])
+        result.notes.append(
+            u"Skipped {} incompatible window type(s) ({}).".format(len(failed_types), names)
+        )
+    if failed_instances:
+        result.notes.append(
+            u"Failed to place {} window instance(s) (see debug log).".format(len(failed_instances))
+        )
+
+    ctx = debug_context or {}
+    debug_payload = {
+        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "cad_name": ctx.get("cad_name", ""),
+        "level_name": ctx.get("level_name", ""),
+        "selected_layers": list(ctx.get("selected_layers") or ()),
+        "options": dict(ctx.get("options") or {}),
+        "summary": {
+            "created": result.created,
+            "failed": result.failed,
+            "skipped": result.skipped,
+            "failed_types_count": len(failed_types),
+            "skipped_doors_or_sliding": int(ctx.get("skipped_doors_or_sliding", 0)),
+        },
+        "placed_windows": placed_debug,
+        "failed_types": failed_types,
+        "failed_instances": failed_instances,
+        "debug_skipped_doors_or_sliding": list(ctx.get("debug_skipped_doors_or_sliding") or ()),
+    }
+    log_path = _write_window_debug_log(debug_payload)
     if log_path:
         result.notes.append(u"Debug log: {}".format(log_path))
     return result

@@ -1796,6 +1796,11 @@
                                           ToolTip="Doors — CAD door swings become single and double doors on walls">
                                 <TextBlock Text="&#xE8AC;" Style="{StaticResource T3.Icon.Rail}"/>
                             </ToggleButton>
+                            <ToggleButton x:Name="btn_mode_window" Tag="window" Style="{StaticResource T3.Rail.Tile}"
+                                          Margin="0,0,0,4" Click="mode_tile_clicked"
+                                          ToolTip="Windows — CAD window lines become windows on walls (skips doors &amp; sliding panels)">
+                                <TextBlock Text="&#xE8A1;" Style="{StaticResource T3.Icon.Rail}"/>
+                            </ToggleButton>
                         <ToggleButton x:Name="btn_mode_floor" Tag="floor" Style="{StaticResource T3.Rail.Tile}"
                                       Margin="0,0,0,4" Click="mode_tile_clicked"
                                       ToolTip="Floors — closed outlines become floors">
@@ -2142,6 +2147,54 @@
                                             <TextBlock x:Name="txt_door_hint" Grid.Row="9" Grid.ColumnSpan="3" Style="{StaticResource T3.Caption}" TextWrapping="Wrap"
                                                        Margin="0,6,0,0"
                                                        Text="Tick CAD door layers on the right; swing arcs (55°–120°) place single and double doors on walls of the chosen level."/>
+                                        </Grid>
+                                    </ScrollViewer>
+                                </Grid>
+
+                                <!-- ═══ WINDOWS ═══ -->
+                                <Grid x:Name="opt_window" Visibility="Collapsed">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                                  Padding="0,0,4,0">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="56"/>
+                                                <RowDefinition Height="56"/>
+                                                <RowDefinition Height="56"/>
+                                                <RowDefinition Height="24"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <StackPanel Grid.Row="0" Grid.ColumnSpan="3">
+                                                <TextBlock Text="WINDOW FAMILY TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="cmb_window_type" Style="{StaticResource T3.ComboBox}"
+                                                          ToolTip="Window family type placed on host walls"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="1" Grid.Column="0">
+                                                <TextBlock x:Name="lbl_window_height" Text="HEIGHT" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBox x:Name="txt_window_height" Style="{StaticResource T3.TextBox}"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="1" Grid.Column="2">
+                                                <TextBlock x:Name="lbl_window_sill" Text="SILL HEIGHT" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBox x:Name="txt_window_sill" Style="{StaticResource T3.TextBox}"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="2" Grid.ColumnSpan="3">
+                                                <TextBlock Text="WIDTH SNAP" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="cmb_window_width_snap" Style="{StaticResource T3.ComboBox}"
+                                                          ToolTip="How detected window widths are rounded"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Orientation="Horizontal">
+                                                <CheckBox x:Name="chk_window_match_width" Content="Type per detected width" IsChecked="True"
+                                                          Style="{StaticResource T3.CheckBox}" Margin="0,0,16,0"/>
+                                                <CheckBox x:Name="chk_window_skip_existing" Content="Skip existing windows" IsChecked="True"
+                                                          Style="{StaticResource T3.CheckBox}"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="txt_window_hint" Grid.Row="4" Grid.ColumnSpan="3" Style="{StaticResource T3.Caption}" TextWrapping="Wrap"
+                                                       Margin="0,6,0,0"
+                                                       Text="Tick CAD window layers on the right; full-span parallel lines place windows on walls while skipping swing doors and sliding panels."/>
                                         </Grid>
                                     </ScrollViewer>
                                 </Grid>

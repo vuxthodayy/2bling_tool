@@ -351,6 +351,72 @@ def filter_door_items(groups, selected_keys):
     return out
 
 
+# ── Windows ──
+
+def _window_symbol_info(doc, base_sym, width_mm, height_mm, match_width):
+    """Return (type_name, status) for a window group, safe when doc/base_sym is mock or None."""
+    if base_sym is None:
+        return u"—", "Skipped (no family)"
+    el = base_sym.get("element") if isinstance(base_sym, dict) else base_sym
+    base_name = base_sym["name"] if isinstance(base_sym, dict) else getattr(base_sym, "Name", u"Window")
+    if el is None:
+        tname = u"{} - {}x{}mm".format(base_name, int(width_mm), int(round(height_mm))) if match_width else base_name
+        return tname, ("New type" if match_width else "Existing")
+    if not match_width:
+        return base_name, "Existing"
+    try:
+        cr = _cr()
+        tname = _door_type_label(el, width_mm, height_mm)
+        if not cr.window_type_has_writable_width(el):
+            return base_name, "Base (Instance)"
+        for s in cr._family_symbols(doc, el):
+            if cr.elem_name(s) == tname:
+                w_ft = cr.window_read_width(s)
+                if w_ft is not None and abs(geo.to_mm(w_ft) - float(width_mm)) <= 1.0:
+                    return tname, "Existing"
+        return tname, "New type"
+    except Exception:
+        return _door_type_label(base_sym, width_mm, height_mm), "New type"
+
+
+def group_window_items(doc, candidates, base_sym, height_mm=1400, match_width=True, fmt=mm_text):
+    """Group detected window candidates by snapped `width_mm` for WindowPlacementPicker."""
+    buckets = {}
+    for c in (candidates or ()):
+        w_mm = int(c["width_mm"])
+        b = buckets.setdefault(w_mm, {"raws": [], "items": []})
+        b["raws"].append(geo.to_mm(c["raw_width_ft"]))
+        b["items"].append(c)
+
+    groups = []
+    for width_mm in sorted(buckets.keys()):
+        b = buckets[width_mm]
+        r_min, r_max = round(min(b["raws"]), 1), round(max(b["raws"]), 1)
+        raw_range = u"{:g} mm".format(r_min) if abs(r_max - r_min) < 0.05 else u"{:g}–{:g} mm".format(r_min, r_max)
+        type_name, status = _window_symbol_info(doc, base_sym, width_mm, height_mm, match_width)
+        groups.append({
+            "key": width_mm,
+            "width_mm": width_mm,
+            "width_label": fmt(geo.mm(width_mm)),
+            "raw_range": raw_range,
+            "count": len(b["items"]),
+            "type_name": type_name,
+            "status": status,
+            "items": b["items"],
+        })
+    return groups
+
+
+def filter_window_items(groups, selected_keys):
+    """Extract flat list of window candidates belonging to `selected_keys`."""
+    sel = set(selected_keys)
+    out = []
+    for g in (groups or ()):
+        if g["key"] in sel:
+            out.extend(g["items"])
+    return out
+
+
 def plan_wall(doc, layers, level, level_name, height, offset, default_thk, include, merge,
               part_category=None, wall_type=None, match=True, structural=False, fmt=mm_text,
               min_thk=None, max_thk=None, same_layer=True, snap_mode="standard", step_mm=10,

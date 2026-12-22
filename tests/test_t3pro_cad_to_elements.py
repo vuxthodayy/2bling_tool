@@ -584,6 +584,89 @@ class TestT3ProCADToElements(unittest.TestCase):
         names = {el.attrib.get(xaml_ns + "Name") for el in root.iter()}
         self.assertIn("cmb_door_sliding_type", names)
 
+    def test_25_window_mode_and_1600mm_detection(self):
+        """Test 25: 'window' mode sits right after 'door' (11 modes) and detects 1600 mm window."""
+        keys = [m["key"] for m in geo.MODES]
+        self.assertEqual(len(keys), 11)
+        self.assertEqual(keys.index("window"), keys.index("door") + 1)
+
+        walls = [self._make_wall(1, 0, 0, 6000, 0, width_mm=200)]
+        win_segs = [
+            (_mm(2000), _mm(-60), _mm(3600), _mm(-60), "A-WIN"),
+            (_mm(2000), _mm(0),   _mm(3600), _mm(0),   "A-WIN"),
+            (_mm(2000), _mm(60),  _mm(3600), _mm(60),  "A-WIN"),
+        ]
+        cands, stats = geo.detect_windows_from_cad(walls, win_segs, snap_mode="step50")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(stats["windows"], 1)
+        self.assertEqual(cands[0]["width_mm"], 1600)
+        self.assertAlmostEqual(geo.to_mm(cands[0]["cx"]), 2800.0, delta=5.0)
+        self.assertAlmostEqual(geo.to_mm(cands[0]["cy"]), 0.0, delta=5.0)
+
+    def test_26_window_skips_sliding_and_swing_doors_same_layer(self):
+        """Test 26: Same layer has 1 window + 1 staggered sliding door + 1 swing door ARC -> only window detected."""
+        walls = [self._make_wall(1, 0, 0, 12000, 0, width_mm=200)]
+        # Opening 1: real 1600 mm window at [1000..2600]
+        segs = [
+            (_mm(1000), _mm(-50), _mm(2600), _mm(-50), "A-OPEN"),
+            (_mm(1000), _mm(50),  _mm(2600), _mm(50),  "A-OPEN"),
+        ]
+        # Opening 2: staggered sliding door (2 x 850 mm panels offset 40 mm) at [4500..6100]
+        segs += [
+            (_mm(4500), _mm(20),  _mm(5350), _mm(20),  "A-OPEN"),
+            (_mm(5250), _mm(-20), _mm(6100), _mm(-20), "A-OPEN"),
+        ]
+        # Opening 3: swing door frame lines + ARC at [8000..8900]
+        segs += [
+            (_mm(8000), _mm(0), _mm(8900), _mm(0), "A-OPEN"),
+        ]
+        import math
+        r = _mm(900)
+        hx, hy = _mm(8000), _mm(0)
+        door_arc = ("A", (hx + r, hy), (hx, hy + r), (hx + r / math.sqrt(2.0), hy + r / math.sqrt(2.0)))
+
+        cands, stats = geo.detect_windows_from_cad(walls, segs, door_arcs=[door_arc], snap_mode="step50")
+        self.assertEqual(stats["windows"], 1)
+        self.assertEqual(stats["skipped_doors_or_sliding"], 2)
+        self.assertEqual(cands[0]["width_mm"], 1600)
+        self.assertAlmostEqual(geo.to_mm(cands[0]["cx"]), 1800.0, delta=5.0)
+
+    def test_27_group_and_filter_window_items(self):
+        """Test 27: group_window_items & filter_window_items group, label, and filter correctly."""
+        cands = [
+            {"kind": "window", "wall_id": 1, "cx": 1.0, "cy": 0.0, "raw_width_ft": _mm(1590), "width_mm": 1600, "t_center": 1.0},
+            {"kind": "window", "wall_id": 1, "cx": 3.0, "cy": 0.0, "raw_width_ft": _mm(1610), "width_mm": 1600, "t_center": 3.0},
+            {"kind": "window", "wall_id": 1, "cx": 5.0, "cy": 0.0, "raw_width_ft": _mm(1200), "width_mm": 1200, "t_center": 5.0},
+        ]
+        sym = {"name": "M_Fixed : 1200 x 1400mm", "element": None}
+        groups = cp.group_window_items(None, cands, sym, height_mm=1400, match_width=True)
+        self.assertEqual([g["key"] for g in groups], [1200, 1600])
+        self.assertEqual(groups[1]["count"], 2)
+        self.assertEqual(groups[1]["raw_range"], u"1590–1610 mm")
+
+        filtered = cp.filter_window_items(groups, [1600])
+        self.assertEqual(len(filtered), 2)
+
+        no_fam = cp.group_window_items(None, cands[:1], None, height_mm=1400, match_width=True)
+        self.assertEqual(no_fam[0]["status"], "Skipped (no family)")
+
+    def test_28_window_xaml_and_dialog_bindings(self):
+        """Test 28: CADToElements.xaml & WindowPlacementPicker.xaml define all required Window x:Names."""
+        xaml_ns = "{http://schemas.microsoft.com/winfx/2006/xaml}"
+        cad_p = os.path.join(LIB_DIR, "t3pro", "GUI", "Tools", "CADToElements.xaml")
+        cad_names = {el.attrib.get(xaml_ns + "Name") for el in ET.parse(cad_p).getroot().iter()}
+        for nm in ("btn_mode_window", "opt_window", "cmb_window_type", "txt_window_height",
+                   "txt_window_sill", "cmb_window_width_snap", "chk_window_match_width",
+                   "chk_window_skip_existing"):
+            self.assertIn(nm, cad_names, "Missing {} in CADToElements.xaml".format(nm))
+
+        win_p = os.path.join(LIB_DIR, "t3pro", "GUI", "Tools", "WindowPlacementPicker.xaml")
+        win_names = {el.attrib.get(xaml_ns + "Name") for el in ET.parse(win_p).getroot().iter()}
+        for nm in ("txt_picker_title", "txt_summary", "btn_select_all", "btn_clear",
+                   "btn_valid_only", "grid_windows", "chk_all_windows",
+                   "txt_selected_summary", "btn_cancel", "btn_place"):
+            self.assertIn(nm, win_names, "Missing {} in WindowPlacementPicker.xaml".format(nm))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

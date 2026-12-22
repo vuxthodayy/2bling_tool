@@ -42,6 +42,7 @@ from t3pro.GUI.T3Dialog import show_info, show_warning, show_error, confirm
 from t3pro.GUI.WallThicknessPickerDialog import pick_wall_thicknesses
 from t3pro.GUI.GapLayerPickerDialog import pick_gap_layers
 from t3pro.GUI.DoorPlacementPickerDialog import pick_door_groups
+from t3pro.GUI.WindowPlacementPickerDialog import pick_window_groups
 from t3pro.Snippets import _cad_geometry as geo
 from t3pro.Snippets import _cad_revit as cr
 from t3pro.Snippets import _cad_plan as cp
@@ -86,6 +87,8 @@ LENGTH_FIELDS = (
     ("txt_door_sill", "SILL HEIGHT", 0),
     ("txt_door_min_leaf", "MIN LEAF", 450),
     ("txt_door_max_leaf", "MAX LEAF", 1450),
+    ("txt_window_height", "HEIGHT", 1400),
+    ("txt_window_sill", "SILL HEIGHT", 900),
     ("txt_floor_offset", "HEIGHT OFFSET", 0),
     ("txt_part_thickness", "PART THICKNESS", 200),
     ("txt_ceiling_offset", "HEIGHT OFFSET", 2700),
@@ -269,6 +272,10 @@ class CADToElementsWindow(T3WPFWindow):
         self._fill("cmb_door_sliding_type", [SLIDING_DOOR_SKIP] + door_syms,
                    "No door family loaded", default=sliding_default)
         self._fill("cmb_door_snap", DOOR_SNAP_CHOICES, "Round 50 mm", default=0)
+        window_syms = cr.get_window_types(doc)
+        self._fill("cmb_window_type", window_syms, "No window family loaded",
+                   prefer=("fixed", "casement", "window", "m_"))
+        self._fill("cmb_window_width_snap", DOOR_SNAP_CHOICES, "Round 50 mm", default=0)
         self._fill("cmb_floor_type", cr.get_floor_types(doc), "No floor type loaded")
         self._fill("cmb_ceiling_type", cr.get_ceiling_types(doc), "No ceiling type loaded")
         cats = cr.get_ds_categories()
@@ -816,6 +823,7 @@ class CADToElementsWindow(T3WPFWindow):
         try:
             ctx = self._context()
             planners = {"wall": self._plan_wall, "door": self._plan_door,
+                        "window": self._plan_window,
                         "floor": self._plan_floor,
                         "ceiling": self._plan_ceiling, "room": self._plan_room,
                         "column": self._plan_column, "beam": self._plan_beam,
@@ -887,6 +895,30 @@ class CADToElementsWindow(T3WPFWindow):
                 self._set_status("Cancelled — nothing was placed.", "warning")
                 return
             selected_items = cp.filter_door_items(plan.door_groups, selected_keys)
+            if not selected_items:
+                self._set_status("Cancelled — nothing was placed.", "warning")
+                return
+            execute_fn = plan.make_executor(selected_items)
+            run_count = len(selected_items)
+            do_auto_join = False
+        elif self._mode == "window" and getattr(plan, "window_groups", None):
+            summary_parts = [
+                u"Level: {}".format(ctx["level_name"]),
+                u"Windows detected: {}".format(plan.window_stats.get("windows", 0)),
+            ]
+            if plan.window_stats.get("skipped_doors_or_sliding", 0):
+                summary_parts.append(
+                    u"Doors / sliding skipped: {}".format(plan.window_stats.get("skipped_doors_or_sliding", 0))
+                )
+            selected_keys = pick_window_groups(
+                plan.window_groups,
+                summary_text=u"  ·  ".join(summary_parts),
+                owner=self,
+            )
+            if not selected_keys:
+                self._set_status("Cancelled — nothing was placed.", "warning")
+                return
+            selected_items = cp.filter_window_items(plan.window_groups, selected_keys)
             if not selected_items:
                 self._set_status("Cancelled — nothing was placed.", "warning")
                 return
@@ -1354,6 +1386,84 @@ class CADToElementsWindow(T3WPFWindow):
         plan.door_groups = groups
         plan.door_stats = stats
         plan.make_executor = lambda chosen: (lambda p: _exec_doors(chosen, p))
+        return plan
+
+    def _plan_window(self, ctx):
+        height = self._length(self.txt_window_height, "Window height", positive=True,
+                              maximum=geo.mm(5000))
+        sill = self._length(self.txt_window_sill, "Sill height", minimum=geo.mm(-2000),
+                            maximum=geo.mm(5000))
+        snap_item = self._pick("cmb_window_width_snap") or DOOR_SNAP_CHOICES[0]
+        win_item = self._need("cmb_window_type", "window family type")
+
+        walls, scope_label = cr.collect_walls_for_join(self._doc, self._uidoc, ctx["level"])
+        walls_data = cr.extract_wall_records(self._doc, walls)
+        if not walls_data:
+            raise cp.PlanError(
+                u"No straight basic walls found on {} to host windows.\nCreate walls first, then retry."
+                .format(ctx["level_name"])
+            )
+
+        win_segs = [s for lg in ctx["layers"] for s in lg.segments]
+        door_arcs = [e for lg in ctx["layers"] for e in lg.arc_edges]
+
+        candidates, stats = geo.detect_windows_from_cad(
+            walls_data,
+            win_segs,
+            door_arcs=door_arcs,
+            snap_mode=snap_item["mode"],
+        )
+        match_width = self._checked(self.chk_window_match_width)
+        skip_existing = self._checked(self.chk_window_skip_existing)
+        groups = cp.group_window_items(
+            self._doc,
+            candidates,
+            win_item,
+            height_mm=geo.to_mm(height),
+            match_width=match_width,
+            fmt=self._len,
+        )
+        empty_msg = (
+            u"No window line clusters (400–4000 mm, full-span parallel lines) matched walls in {}.\n"
+            u"Check that the ticked CAD layers contain window lines near existing walls."
+            .format(scope_label)
+        )
+        debug_context = {
+            "cad_name": ctx["cad"]["name"] if ctx.get("cad") else "",
+            "level_name": ctx["level_name"],
+            "selected_layers": [lg.name for lg in ctx["layers"]],
+            "options": {
+                "height_mm": round(geo.to_mm(height), 1),
+                "sill_mm": round(geo.to_mm(sill), 1),
+                "snap_mode": snap_item["mode"],
+                "match_width": match_width,
+                "skip_existing": skip_existing,
+            },
+            "skipped_doors_or_sliding": stats.get("skipped_doors_or_sliding", 0),
+            "debug_skipped_doors_or_sliding": stats.get("debug_skipped_doors_or_sliding") or [],
+        }
+
+        def _exec_windows(chosen_items, progress):
+            return cr.create_windows(
+                self._doc, chosen_items, ctx["level"],
+                win_item["element"], height_ft=height, sill_ft=sill,
+                match_width=match_width, skip_existing=skip_existing,
+                progress=progress, debug_context=debug_context,
+            )
+
+        n = len(candidates)
+        plan = cp.Plan(
+            n, "windows",
+            u"Place {} windows on {}?".format(n, ctx["level_name"]),
+            u"Place {} Windows".format(n),
+            u"Scope: {}\nWindows: {} · Doors/sliding skipped: {}".format(
+                scope_label, stats["windows"], stats["skipped_doors_or_sliding"]),
+            lambda p: _exec_windows(candidates, p),
+            empty_msg,
+        )
+        plan.window_groups = groups
+        plan.window_stats = stats
+        plan.make_executor = lambda chosen: (lambda p: _exec_windows(chosen, p))
         return plan
 
     def _plan_floor(self, ctx):
