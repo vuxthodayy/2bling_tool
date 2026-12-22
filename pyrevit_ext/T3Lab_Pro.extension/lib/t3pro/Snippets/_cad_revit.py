@@ -24,7 +24,7 @@ from System.Collections.Generic import List
 import Autodesk.Revit.DB as DB
 
 from t3pro.Snippets import _cad_geometry as geo
-from t3pro.Snippets._compat import disposing, eid_value, elem_name, make_eid
+from t3pro.Snippets._compat import disposing, eid_value, elem_name, get_log_path, make_eid
 
 TOL = geo.TOL
 
@@ -115,6 +115,18 @@ def _tick(progress, i, total):
             progress(i, total)
         except Exception:
             pass
+
+
+def _log_op_error(op, exc):
+    """Append contextual Revit API error to dynamic log file."""
+    try:
+        log_path = get_log_path("revit_ops_errors.log")
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        msg = u"{} | {} | {}\n".format(ts, op, exc)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(msg)
+    except Exception:
+        pass
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -589,15 +601,16 @@ def _duplicate_sized(doc, base_symbol, type_name, sizes, cache, family_symbols):
             return cache[type_name]
     try:
         dup = base_symbol.Duplicate(type_name)
-    except Exception:
+    except Exception as ex:
+        _log_op_error(u"_duplicate_sized.Duplicate({})".format(type_name), ex)
         cache[type_name] = (base_symbol, False)
         return cache[type_name]
     applied = all(_set_named(dup, names, value) for names, value in sizes)
     if not applied:
         try:
             doc.Delete(dup.Id)
-        except Exception:
-            pass
+        except Exception as ex:
+            _log_op_error(u"_duplicate_sized.Delete({})".format(type_name), ex)
         cache[type_name] = (base_symbol, False)
     else:
         family_symbols.append(dup)
@@ -819,8 +832,8 @@ def execute_wall_joins(doc, join_plan, progress=None):
                 DB.WallUtils.AllowWallJoinAtEnd(wall, end_idx)
             else:
                 DB.WallUtils.DisallowWallJoinAtEnd(wall, end_idx)
-        except Exception:
-            pass
+        except Exception as ex:
+            _log_op_error(u"WallUtils.SetJoinEnd(id={}, end={}, allow={})".format(eid_value(wall.Id), end_idx, allow), ex)
 
     def body():
         step_idx = 0
@@ -877,8 +890,8 @@ def execute_wall_joins(doc, join_plan, progress=None):
         if result.created > 0:
             try:
                 doc.Regenerate()
-            except Exception:
-                pass
+            except Exception as ex:
+                _log_op_error(u"execute_wall_joins.Regenerate", ex)
 
     run_transaction(doc, "T3Lab Pro: Join Walls", body, result)
     if stats.get("collinear_gaps"):
@@ -988,7 +1001,8 @@ def _door_symbol_for(doc, base_symbol, width_mm, height_mm, match_width, cache):
 
     try:
         dup = base_symbol.Duplicate(tname)
-    except Exception:
+    except Exception as ex:
+        _log_op_error(u"_door_symbol_for.Duplicate({})".format(tname), ex)
         cache[key] = (base_symbol, True)
         return cache[key]
 
@@ -996,8 +1010,8 @@ def _door_symbol_for(doc, base_symbol, width_mm, height_mm, match_width, cache):
     if not w_ok:
         try:
             doc.Delete(dup.Id)
-        except Exception:
-            pass
+        except Exception as ex:
+            _log_op_error(u"_door_symbol_for.Delete({})".format(tname), ex)
         cache[key] = (base_symbol, True)
         return cache[key]
 
@@ -1061,17 +1075,12 @@ class T3ProSilentRollbackOnError(DB.IFailuresPreprocessor):
         return DB.FailureProcessingResult.Continue
 
 
-DOOR_DEBUG_LOG_PATH = r"E:\CAD_to_Revit_WF\logs\door_run_debug.json"
-
-
 def _write_door_debug_log(payload):
     try:
-        log_dir = os.path.dirname(DOOR_DEBUG_LOG_PATH)
-        if not os.path.isdir(log_dir):
-            os.makedirs(log_dir)
-        with open(DOOR_DEBUG_LOG_PATH, "w", encoding="utf-8") as f:
+        log_path = get_log_path("door_run_debug.json")
+        with open(log_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
-        return DOOR_DEBUG_LOG_PATH
+        return log_path
     except Exception:
         return None
 
@@ -1117,8 +1126,8 @@ def _preflight_validate_door_type(doc, base_symbol, width_mm, height_mm, cache):
             if not w_ok:
                 try:
                     doc.Delete(dup.Id)
-                except Exception:
-                    pass
+                except Exception as ex:
+                    _log_op_error(u"_preflight_validate_door_type.Delete({})".format(tname), ex)
                 dup_sym = base_symbol
                 is_inst = True
             else:
@@ -1149,7 +1158,7 @@ def create_doors(doc, items, level, single_sym, double_sym, sliding_sym=None,
     """Place doors on host walls in one TransactionGroup (1 Ctrl+Z):
     Phase 1: Pre-flight validate/create types silently (no 30-Error dialog).
     Phase 2: Place valid doors + 3-pass batch Regenerate (Place -> Facing -> Hand).
-    Always writes E:\\CAD_to_Revit_WF\\logs\\door_run_debug.json.
+    Always writes `door_run_debug.json` via `get_log_path`.
     """
     result = RunResult("doors")
     height_ft = geo.mm(2200) if height_ft is None else height_ft
@@ -1290,8 +1299,8 @@ def create_doors(doc, items, level, single_sym, double_sym, sliding_sym=None,
                 # Pass 1 -> Regenerate before reading FacingOrientation
                 try:
                     doc.Regenerate()
-                except Exception:
-                    pass
+                except Exception as ex:
+                    _log_op_error(u"create_doors.Regenerate(pass1)", ex)
 
                 if auto_flip:
                     # Pass 2: Flip FacingOrientation
@@ -1303,14 +1312,14 @@ def create_doors(doc, items, level, single_sym, double_sym, sliding_sym=None,
                             if (fo.X * fx + fo.Y * fy) < 0.0:
                                 inst.flipFacing()
                                 rec[3] = True
-                        except Exception:
-                            pass
+                        except Exception as ex:
+                            _log_op_error(u"create_doors.flipFacing(id={})".format(eid_value(inst.Id)), ex)
 
                     # Regenerate AFTER flipFacing so HandOrientation reflects updated frame
                     try:
                         doc.Regenerate()
-                    except Exception:
-                        pass
+                    except Exception as ex:
+                        _log_op_error(u"create_doors.Regenerate(pass2)", ex)
 
                     # Pass 3: Flip HandOrientation
                     for rec in placed:
@@ -1322,13 +1331,13 @@ def create_doors(doc, items, level, single_sym, double_sym, sliding_sym=None,
                             if (dot_h < 0.0) != bool(invert_hand):
                                 inst.flipHand()
                                 rec[4] = True
-                        except Exception:
-                            pass
+                        except Exception as ex:
+                            _log_op_error(u"create_doors.flipHand(id={})".format(eid_value(inst.Id)), ex)
 
                     try:
                         doc.Regenerate()
-                    except Exception:
-                        pass
+                    except Exception as ex:
+                        _log_op_error(u"create_doors.Regenerate(pass3)", ex)
 
                 # Collect final telemetry for debug log
                 for inst, item, wall_w_mm, f_flipped, h_flipped in placed:

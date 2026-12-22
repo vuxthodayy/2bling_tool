@@ -7,7 +7,7 @@ import json
 
 from pyrevit import revit, forms, script
 from bh_GUI.WPF_Base import T3WPFWindow, to_items_source
-from bh_Snippets._compat import make_eid, eid_value, net_list
+from bh_Snippets._compat import disposing, make_eid, eid_value, net_list
 from bh_Snippets._units import project_length_unit
 
 
@@ -24,6 +24,7 @@ from Autodesk.Revit.DB import (
     FloorType,
     Level,
     ElementId,
+    TransactionGroup,
 )
 from Autodesk.Revit.UI import TaskDialog
 # Revit side shared with the room_to_floor tool (core/tools/model.py).
@@ -102,9 +103,28 @@ class RoomToFloorWindow(T3WPFWindow):
         self._update_status()
 
     def _apply_units(self):
-        """Offset label and default in the length unit the project displays."""
-        self.lbl_offset.Text = self._unit.label("Height Offset") + ":"
-        self.txt_offset.Text = self._unit.text(0.0)
+        """Apply project length unit labels and defaults across all 5 Room blocks."""
+        fields = (
+            ("lbl_offset", "txt_offset", "HEIGHT OFFSET", 0.0),
+            ("lbl_text_offset", "txt_text_offset", "HOST OFFSET", 0.0),
+            ("lbl_text_size", "txt_text_size", "TEXT SIZE", 300.0),
+            ("lbl_text_depth", "txt_text_depth", "DEPTH", 30.0),
+            ("lbl_wall_base_offset", "txt_wall_base_offset", "BASE OFFSET", 0.0),
+            ("lbl_wall_height", "txt_wall_height", "UNCONNECTED HEIGHT", 3000.0),
+            ("lbl_wall_top_offset", "txt_wall_top_offset", "TOP OFFSET", 0.0),
+            ("lbl_ceiling_offset", "txt_ceiling_offset", "CEILING OFFSET", 2700.0),
+            ("lbl_ceiling_thickness", "txt_ceiling_thickness", "CEILING HEIGHT / THICKNESS", 100.0),
+            ("lbl_skirting_height", "txt_skirting_height", "HEIGHT", 100.0),
+            ("lbl_skirting_base_offset", "txt_skirting_base_offset", "BASE OFFSET", 0.0),
+            ("lbl_skirting_railing_offset", "txt_skirting_railing_offset", "BASE OFFSET", 0.0),
+        )
+        for lbl_name, txt_name, title, default_mm in fields:
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                lbl.Text = self._unit.label(title)
+            txt = getattr(self, txt_name, None)
+            if txt is not None:
+                txt.Text = self._unit.default_text(default_mm)
 
     def _load_rooms(self):
         try:
@@ -349,26 +369,26 @@ class RoomToFloorWindow(T3WPFWindow):
                 return
             wall_type = self._wall_type_map[wtype_name]
             try:
-                wall_base_off_mm = float(str(self.txt_wall_base_offset.Text).strip())
-            except Exception:
-                TaskDialog.Show("Room to Object", "Invalid Wall Base Offset (mm).")
+                wall_base_off_mm = self._unit.parse_mm(self.txt_wall_base_offset.Text)
+            except ValueError as ex:
+                TaskDialog.Show("Room to Object", "Wall Base Offset: {}".format(ex))
                 return
             top_sel = str(self.cmb_wall_top_constraint.SelectedItem or "Unconnected")
             if top_sel == "Unconnected":
                 wall_top_level = None
                 try:
-                    wall_height_mm = float(str(self.txt_wall_height.Text).strip())
+                    wall_height_mm = self._unit.parse_mm(self.txt_wall_height.Text)
                     if wall_height_mm <= 0:
                         raise ValueError("must be > 0")
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Unconnected Height (mm) must be a positive number.")
+                except Exception as ex:
+                    TaskDialog.Show("Room to Object", "Unconnected Height ({}): {}".format(self._unit.tag, ex))
                     return
             else:
                 wall_top_level = self._top_level_map.get(top_sel)
                 try:
-                    wall_top_off_mm = float(str(self.txt_wall_top_offset.Text).strip())
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Invalid Top Offset (mm).")
+                    wall_top_off_mm = self._unit.parse_mm(self.txt_wall_top_offset.Text)
+                except ValueError as ex:
+                    TaskDialog.Show("Room to Object", "Top Offset: {}".format(ex))
                     return
             jp_lbl = str(self.cmb_join_priority.SelectedItem or "")
             join_priority = self._join_priority_map.get(jp_lbl, "none")
@@ -381,24 +401,23 @@ class RoomToFloorWindow(T3WPFWindow):
                 TaskDialog.Show("Room to Object", "Please select a ceiling type.")
                 return
             try:
-                ceil_off_mm = float(str(self.txt_ceiling_offset.Text).strip())
-            except Exception:
-                TaskDialog.Show("Room to Object", "Invalid Ceiling Offset (mm).")
+                ceil_off_ft = self._unit.parse(self.txt_ceiling_offset.Text)
+            except ValueError as ex:
+                TaskDialog.Show("Room to Object", "Ceiling Offset: {}".format(ex))
                 return
             apply_thk = bool(self.chk_ceiling_apply_thickness.IsChecked)
             ceil_thk_ft = None
             if apply_thk:
                 try:
-                    ceil_thk_mm = float(str(self.txt_ceiling_thickness.Text).strip())
-                    if ceil_thk_mm <= 0:
+                    ceil_thk_ft = self._unit.parse(self.txt_ceiling_thickness.Text)
+                    if ceil_thk_ft <= 0:
                         raise ValueError("must be > 0")
-                    ceil_thk_ft = room_geo.mm(ceil_thk_mm)
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Ceiling Thickness (mm) must be a positive number.")
+                except Exception as ex:
+                    TaskDialog.Show("Room to Object", "Ceiling Thickness ({}): {}".format(self._unit.tag, ex))
                     return
             ceiling_opts = {
                 "ceiling_type": self._ceiling_type_map[ctype_name],
-                "height_offset_ft": room_geo.mm(ceil_off_mm),
+                "height_offset_ft": ceil_off_ft,
                 "apply_thickness": apply_thk,
                 "thickness_ft": ceil_thk_ft,
             }
@@ -414,22 +433,22 @@ class RoomToFloorWindow(T3WPFWindow):
                     TaskDialog.Show("Room to Object", "Please select a skirting wall type.")
                     return
                 try:
-                    sk_h_mm = float(str(self.txt_skirting_height.Text).strip())
-                    if sk_h_mm <= 0:
+                    sk_h_ft = self._unit.parse(self.txt_skirting_height.Text)
+                    if sk_h_ft <= 0:
                         raise ValueError("must be > 0")
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Skirting Height (mm) must be a positive number.")
+                except Exception as ex:
+                    TaskDialog.Show("Room to Object", "Skirting Height ({}): {}".format(self._unit.tag, ex))
                     return
                 try:
-                    sk_base_mm = float(str(self.txt_skirting_base_offset.Text).strip())
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Invalid Skirting Base Offset (mm).")
+                    sk_base_ft = self._unit.parse(self.txt_skirting_base_offset.Text)
+                except ValueError as ex:
+                    TaskDialog.Show("Room to Object", "Skirting Base Offset: {}".format(ex))
                     return
                 skirting_opts = {
                     "mode": "wall",
                     "wall_type": self._wall_type_map[sk_wname],
-                    "height_ft": room_geo.mm(sk_h_mm),
-                    "base_offset_ft": room_geo.mm(sk_base_mm),
+                    "height_ft": sk_h_ft,
+                    "base_offset_ft": sk_base_ft,
                     "skip_doors": skip_doors,
                     "join_host": bool(self.chk_skirting_join_host.IsChecked),
                     "use_finish": use_finish_sk,
@@ -440,14 +459,14 @@ class RoomToFloorWindow(T3WPFWindow):
                     TaskDialog.Show("Room to Object", "Please select a skirting railing type.")
                     return
                 try:
-                    sk_rail_off_mm = float(str(self.txt_skirting_railing_offset.Text).strip())
-                except Exception:
-                    TaskDialog.Show("Room to Object", "Invalid Skirting Railing Base Offset (mm).")
+                    sk_rail_off_ft = self._unit.parse(self.txt_skirting_railing_offset.Text)
+                except ValueError as ex:
+                    TaskDialog.Show("Room to Object", "Skirting Railing Base Offset: {}".format(ex))
                     return
                 skirting_opts = {
                     "mode": "railing",
                     "railing_type": self._railing_type_map[sk_rname],
-                    "base_offset_ft": room_geo.mm(sk_rail_off_mm),
+                    "base_offset_ft": sk_rail_off_ft,
                     "skip_doors": skip_doors,
                     "use_finish": use_finish_sk,
                 }
@@ -460,80 +479,97 @@ class RoomToFloorWindow(T3WPFWindow):
         step_base = 0
 
         new_floors, floor_created, floor_errors = [], 0, 0
-        if do_floor:
-            def floor_cb(current, total):
-                self.step_progress(step_base + current, "Creating floor {}/{}...".format(current + 1, total))
-            new_floors, floor_created, floor_errors = self.generator.generate_floors(
-                room_elems,
-                floor_type,
-                floor_offset_mm,
-                is_structural,
-                use_finish,
-                progress_callback=floor_cb,
-                cancel_check=lambda: self.is_cancelled,
-            )
-            step_base += len(room_elems)
-
         new_walls, wall_created, wall_errors = [], 0, []
-        if do_wall and not self.is_cancelled:
-            def wall_cb(current, total):
-                self.step_progress(step_base + current, "Creating finish walls {}/{}...".format(current + 1, total))
-            new_walls, wall_created, wall_errors = self.wall_generator.generate_walls(
-                room_elems,
-                wall_type,
-                base_offset_mm=wall_base_off_mm,
-                top_level=wall_top_level,
-                unconnected_height_mm=wall_height_mm,
-                top_offset_mm=wall_top_off_mm,
-                use_finish_boundary=bool(self.chk_room_finish.IsChecked),
-                progress_callback=wall_cb,
-                cancel_check=lambda: self.is_cancelled,
-            )
-
-        cancelled = self.is_cancelled
-        self.end_progress()
-
-        # --- Join Wall / Floor if requested ---
         joined_cnt, join_errs = 0, 0
-        if do_wall and not cancelled and join_priority in ("floor", "wall") and new_walls:
-            try:
-                joined_cnt, join_errs = self.wall_generator.resolve_wall_floor_joins(
-                    new_walls, new_floors, priority=join_priority
-                )
-            except Exception as ex:
-                wall_errors.append("Join error: {}".format(ex))
-
-        # --- Auto 3D Model Text ---
         new_texts, text_created, text_skipped, text_err = [], 0, 0, ""
-        if do_text and not cancelled:
-            try:
-                tgen = RoomModelTextGenerator(self._doc)
-                new_texts, text_created, text_skipped, t_errs = tgen.create_room_texts(
-                    room_elems,
-                    text_size_mm=text_size_mm,
-                    depth_mm=text_depth_mm,
-                    offset_mm=text_offset_mm,
-                )
-                if t_errs:
-                    text_err = " ({} errors: {})".format(len(t_errs), t_errs[0])
-            except Exception as ex:
-                text_err = " (Error: {})".format(ex)
-
-        # --- Auto Ceiling & Skirting ---
         cs_res = None
-        if (do_ceiling or do_skirting) and not cancelled:
-            try:
-                cs_res = room_revit.run_room_ceiling_and_skirting(
-                    self._doc, room_elems, ceiling_opts=ceiling_opts, skirting_opts=skirting_opts
-                )
-            except Exception as ex:
-                cs_res = {
-                    "ceilings": [], "skirting": [],
-                    "skirting_mode": skirting_opts["mode"] if skirting_opts else None,
-                    "ceiling_errors": [str(ex)] if do_ceiling else [],
-                    "skirting_errors": [str(ex)] if do_skirting else [],
-                    "notes": [],
-                }
+        cancelled = False
+
+        try:
+            with disposing(TransactionGroup(self._doc, "2Bling: Room to Object")) as tg:
+                tg.Start()
+
+                if do_floor:
+                    def floor_cb(current, total):
+                        self.step_progress(step_base + current, "Creating floor {}/{}...".format(current + 1, total))
+                    new_floors, floor_created, floor_errors = self.generator.generate_floors(
+                        room_elems,
+                        floor_type,
+                        floor_offset_mm,
+                        is_structural,
+                        use_finish,
+                        progress_callback=floor_cb,
+                        cancel_check=lambda: self.is_cancelled,
+                    )
+                    step_base += len(room_elems)
+
+                if do_wall and not self.is_cancelled:
+                    def wall_cb(current, total):
+                        self.step_progress(step_base + current, "Creating finish walls {}/{}...".format(current + 1, total))
+                    new_walls, wall_created, wall_errors = self.wall_generator.generate_walls(
+                        room_elems,
+                        wall_type,
+                        base_offset_mm=wall_base_off_mm,
+                        top_level=wall_top_level,
+                        unconnected_height_mm=wall_height_mm,
+                        top_offset_mm=wall_top_off_mm,
+                        use_finish_boundary=bool(self.chk_room_finish.IsChecked),
+                        progress_callback=wall_cb,
+                        cancel_check=lambda: self.is_cancelled,
+                    )
+
+                cancelled = self.is_cancelled
+
+                # --- Join Wall / Floor if requested ---
+                if do_wall and not cancelled and join_priority in ("floor", "wall") and new_walls:
+                    try:
+                        joined_cnt, join_errs = self.wall_generator.resolve_wall_floor_joins(
+                            new_walls, new_floors, priority=join_priority
+                        )
+                    except Exception as ex:
+                        wall_errors.append("Join error: {}".format(ex))
+
+                # --- Auto 3D Model Text ---
+                if do_text and not cancelled:
+                    try:
+                        tgen = RoomModelTextGenerator(self._doc)
+                        new_texts, text_created, text_skipped, t_errs = tgen.create_room_texts(
+                            room_elems,
+                            text_size_mm=text_size_mm,
+                            depth_mm=text_depth_mm,
+                            offset_mm=text_offset_mm,
+                        )
+                        if t_errs:
+                            text_err = " ({} errors: {})".format(len(t_errs), t_errs[0])
+                    except Exception as ex:
+                        text_err = " (Error: {})".format(ex)
+
+                # --- Auto Ceiling & Skirting (inside the same outer TransactionGroup) ---
+                if (do_ceiling or do_skirting) and not cancelled:
+                    try:
+                        cs_res = room_revit.run_room_ceiling_and_skirting(
+                            self._doc,
+                            room_elems,
+                            ceiling_opts=ceiling_opts,
+                            skirting_opts=skirting_opts,
+                            use_transaction_group=False,
+                        )
+                    except Exception as ex:
+                        cs_res = {
+                            "ceilings": [], "skirting": [],
+                            "skirting_mode": skirting_opts["mode"] if skirting_opts else None,
+                            "ceiling_errors": [str(ex)] if do_ceiling else [],
+                            "skirting_errors": [str(ex)] if do_skirting else [],
+                            "notes": [],
+                        }
+
+                extra_count = (len(cs_res["ceilings"]) + len(cs_res["skirting"])) if cs_res else 0
+                if (floor_created + wall_created + text_created + extra_count) > 0:
+                    tg.Assimilate()
+                else:
+                    tg.RollBack()
+        finally:
+            self.end_progress()
 
         # Select created elements
         all_ids = []
@@ -597,14 +633,17 @@ class RoomToFloorWindow(T3WPFWindow):
 
     def _parse_3d_text_params(self):
         try:
-            off = float(str(self.txt_text_offset.Text).strip())
-            sz = float(str(self.txt_text_size.Text).strip())
-            dp = float(str(self.txt_text_depth.Text).strip())
+            off = self._unit.parse_mm(self.txt_text_offset.Text)
+            sz = self._unit.parse_mm(self.txt_text_size.Text)
+            dp = self._unit.parse_mm(self.txt_text_depth.Text)
             if sz <= 0 or dp <= 0:
                 raise ValueError("must be > 0")
             return off, sz, dp
         except Exception:
-            TaskDialog.Show("Room to Object", "3D Model Text: Host Offset must be a number; Text Size and Depth (mm) must be > 0.")
+            TaskDialog.Show(
+                "Room to Object",
+                "3D Model Text: Host Offset must be a valid length ({}); Text Size and Depth must be > 0.".format(self._unit.tag),
+            )
             return None, None, None
 
     def select_all_room_datagrid_clicked(self, sender, e):

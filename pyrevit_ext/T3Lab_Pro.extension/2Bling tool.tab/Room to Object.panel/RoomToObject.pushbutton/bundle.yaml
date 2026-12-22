@@ -1,9 +1,11 @@
 title: "Room to\nObject"
-tooltip: "Create 3 objects from Rooms: (1) Finish Floor, (2) 3D Model Text from Room Name, (3) Inward Finish Walls with Floor/Wall join priority."
+tooltip: "Create 5 objects from Rooms in one undo step: Floor, 3D Model Text, Finish Wall, Ceiling, and Skirting (Wall / Railing)."
 description: |
-  Room to Object tool:
+  Room to Object tool (single Ctrl+Z TransactionGroup):
   1. Create Finish or Structural Floors from Room boundaries.
   2. Place 3D Model Text from Room Name at room center (custom Host Offset, Size, 3D Depth).
   3. Create Finish Walls along Room boundaries (inward thickness, Base/Top offsets, Join priority).
+  4. Create Ceilings from Room boundaries (optional thickness duplication).
+  5. Create Skirting by Wall (non-room-bounding) or by Railing, skipping door openings.
 author: "2Bling tool (based on T3Lab)"
-version: "3.0.0"
+version: "3.1.0"

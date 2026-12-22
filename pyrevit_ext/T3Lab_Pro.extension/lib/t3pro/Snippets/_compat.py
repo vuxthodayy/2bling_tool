@@ -712,3 +712,35 @@ def replace_file(src, dst):
     except EnvironmentError:
         pass
     return None
+
+
+def get_log_path(filename):
+    """Return a writable log path for `filename` without hardcoded drive letters.
+
+    Prefers `<parent_of_extension>/logs/<filename>` when writable, otherwise
+    falls back to `%LOCALAPPDATA%\\2Bling\\logs\\<filename>`.
+    """
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    # _compat.py -> Snippets -> t3pro -> lib -> T3Lab_Pro.extension -> parent
+    ext_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here))))
+    candidates = [
+        os.path.join(os.path.dirname(ext_root), "logs"),
+        os.path.join(
+            os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+            "2Bling",
+            "logs",
+        ),
+    ]
+    for folder in candidates:
+        try:
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            probe = os.path.join(folder, ".write_test")
+            with open(probe, "w") as pf:
+                pf.write("")
+            os.remove(probe)
+            return os.path.join(folder, filename)
+        except Exception:
+            continue
+    return os.path.join(candidates[-1], filename)

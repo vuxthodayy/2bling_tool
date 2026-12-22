@@ -6,8 +6,8 @@
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         mc:Ignorable="d"
         Title="Room to Object"
-        Width="940" Height="700"
-        MinWidth="780" MinHeight="540"
+        Width="1020" Height="720"
+        MinWidth="880" MinHeight="580"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True"
         Background="Transparent"
@@ -1799,7 +1799,7 @@
             <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>      <!-- Left: DataGrid -->
-                    <ColumnDefinition Width="300"/>    <!-- Right: Sunken Settings Panel -->
+                    <ColumnDefinition Width="390"/>    <!-- Right: Sunken Settings Panel -->
                 </Grid.ColumnDefinitions>
 
                 <!-- Left: Full-bleed DataGrid -->
@@ -1869,6 +1869,16 @@
 
                         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
                             <StackPanel>
+                                <!-- GLOBAL ROOM OPTIONS -->
+                                <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <TextBlock Text="GLOBAL ROOM OPTIONS" Style="{StaticResource T3.Label}" Margin="0,0,0,6"/>
+                                        <CheckBox x:Name="chk_room_finish" Content="Use Room Finish Location" Style="{StaticResource T3.CheckBox}" IsChecked="True" Margin="0,0,0,4"/>
+                                        <TextBlock Style="{StaticResource T3.Caption}" TextWrapping="Wrap"
+                                                   Text="Applies to Floor, Finish Wall, and Skirting room boundaries."/>
+                                    </StackPanel>
+                                </Border>
+
                                 <!-- 1. FLOOR -->
                                 <Border Style="{StaticResource T3.Panel}" Padding="12" Margin="0,0,0,10">
                                     <StackPanel>
@@ -1877,8 +1887,7 @@
                                         <ComboBox x:Name="cmb_floor_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
                                         <TextBlock x:Name="lbl_offset" Text="HEIGHT OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                         <TextBox x:Name="txt_offset" Text="0" Style="{StaticResource T3.TextBox}" Margin="0,0,0,8"/>
-                                        <CheckBox x:Name="chk_structural" Content="Structural Floor" Style="{StaticResource T3.CheckBox}" Margin="0,0,0,4"/>
-                                        <CheckBox x:Name="chk_room_finish" Content="Use Room Finish Location" Style="{StaticResource T3.CheckBox}" IsChecked="True"/>
+                                        <CheckBox x:Name="chk_structural" Content="Structural Floor" Style="{StaticResource T3.CheckBox}"/>
                                     </StackPanel>
                                 </Border>
 
@@ -1895,15 +1904,15 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
-                                                <TextBlock Text="HOST OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_text_offset" Text="HOST OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_text_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
-                                                <TextBlock Text="TEXT SIZE (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_text_size" Text="TEXT SIZE (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_text_size" Text="300" Style="{StaticResource T3.TextBox}"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="4">
-                                                <TextBlock Text="DEPTH (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_text_depth" Text="DEPTH (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_text_depth" Text="30" Style="{StaticResource T3.TextBox}"/>
                                             </StackPanel>
                                         </Grid>
@@ -1924,7 +1933,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
-                                                <TextBlock Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_wall_base_offset" Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_wall_base_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
@@ -1940,11 +1949,11 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
-                                                <TextBlock Text="UNCONNECTED HEIGHT (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_wall_height" Text="UNCONNECTED HEIGHT (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_wall_height" Text="3000" Style="{StaticResource T3.TextBox}"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
-                                                <TextBlock Text="TOP OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="lbl_wall_top_offset" Text="TOP OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                 <TextBox x:Name="txt_wall_top_offset" Text="0" Style="{StaticResource T3.TextBox}" IsEnabled="False"/>
                                             </StackPanel>
                                         </Grid>
@@ -1962,10 +1971,10 @@
                                         <CheckBox x:Name="chk_create_ceiling" Content="4. CEILING" FontWeight="SemiBold" Style="{StaticResource T3.CheckBox}" IsChecked="False" Margin="0,0,0,8"/>
                                         <TextBlock Text="CEILING TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                         <ComboBox x:Name="cmb_ceiling_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
-                                        <TextBlock Text="CEILING OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                        <TextBlock x:Name="lbl_ceiling_offset" Text="CEILING OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                         <TextBox x:Name="txt_ceiling_offset" Text="2700" Style="{StaticResource T3.TextBox}" Margin="0,0,0,8"/>
                                         <CheckBox x:Name="chk_ceiling_apply_thickness" Content="Apply ceiling thickness" Style="{StaticResource T3.CheckBox}" IsChecked="False" Click="ceiling_thickness_toggled" Margin="0,0,0,6"/>
-                                        <TextBlock Text="CEILING HEIGHT / THICKNESS (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                        <TextBlock x:Name="lbl_ceiling_thickness" Text="CEILING HEIGHT / THICKNESS (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                         <TextBox x:Name="txt_ceiling_thickness" Text="100" Style="{StaticResource T3.TextBox}" IsEnabled="False"/>
                                     </StackPanel>
                                 </Border>
@@ -1993,11 +2002,11 @@
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0">
-                                                    <TextBlock Text="HEIGHT (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                    <TextBlock x:Name="lbl_skirting_height" Text="HEIGHT (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                     <TextBox x:Name="txt_skirting_height" Text="100" Style="{StaticResource T3.TextBox}"/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="2">
-                                                    <TextBlock Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                                    <TextBlock x:Name="lbl_skirting_base_offset" Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                                     <TextBox x:Name="txt_skirting_base_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
                                                 </StackPanel>
                                             </Grid>
@@ -2007,7 +2016,7 @@
                                         <StackPanel x:Name="pnl_skirting_railing" Visibility="Collapsed" Margin="0,0,0,8">
                                             <TextBlock Text="RAILING TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                             <ComboBox x:Name="cmb_skirting_railing_type" Style="{StaticResource T3.ComboBox}" Margin="0,0,0,8"/>
-                                            <TextBlock Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
+                                            <TextBlock x:Name="lbl_skirting_railing_offset" Text="BASE OFFSET (MM)" Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
                                             <TextBox x:Name="txt_skirting_railing_offset" Text="0" Style="{StaticResource T3.TextBox}"/>
                                         </StackPanel>
 

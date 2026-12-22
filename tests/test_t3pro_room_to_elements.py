@@ -142,6 +142,41 @@ class TestRoomToElements(unittest.TestCase):
             src = fh.read()
         self.assertNotIn("IntegerValue", src)
 
+    def test_7_dynamic_log_path_no_hardcode(self):
+        """get_log_path returns writable sibling/LOCALAPPDATA path; no E:\\ hardcode left."""
+        from t3pro.Snippets._compat import get_log_path
+        lp = get_log_path("unit_test_probe.log")
+        self.assertTrue(lp.endswith("unit_test_probe.log"))
+        self.assertTrue(os.path.isdir(os.path.dirname(lp)))
+
+        for rel in (
+            os.path.join("t3pro", "Snippets", "_cad_revit.py"),
+            os.path.join("bh_Snippets", "room_model_text.py"),
+        ):
+            with open(os.path.join(EXT_LIB, rel), "r", encoding="utf-8") as fh:
+                src = fh.read()
+            self.assertNotIn(r"E:\CAD_to_Revit_WF", src, "Hardcoded E:\\ path left in {}".format(rel))
+
+    def test_8_package1_ui_and_single_tx_group(self):
+        """Verify GLOBAL ROOM OPTIONS, dynamic unit labels, Expander, and single TransactionGroup."""
+        r2f_xaml = os.path.join(EXT_LIB, "bh_GUI", "Tools", "RoomToFloor.xaml")
+        with open(r2f_xaml, "r", encoding="utf-8") as fh:
+            r2f_src = fh.read()
+        self.assertIn("GLOBAL ROOM OPTIONS", r2f_src)
+        self.assertIn('Width="1020"', r2f_src)
+        self.assertIn('Width="390"', r2f_src)
+
+        cad_xaml = os.path.join(EXT_LIB, "t3pro", "GUI", "Tools", "CADToElements.xaml")
+        with open(cad_xaml, "r", encoding="utf-8") as fh:
+            cad_src = fh.read()
+        self.assertIn('<Expander Header="Join Wall Settings" IsExpanded="False"', cad_src)
+
+        dlg_py = os.path.join(EXT_LIB, "bh_GUI", "RoomToFloorDialog.py")
+        with open(dlg_py, "r", encoding="utf-8") as fh:
+            dlg_src = fh.read()
+        self.assertIn("2Bling: Room to Object", dlg_src)
+        self.assertIn("use_transaction_group=False", dlg_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

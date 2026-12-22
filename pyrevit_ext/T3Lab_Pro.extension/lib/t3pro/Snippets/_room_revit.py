@@ -1,11 +1,23 @@
 # -*- coding: utf-8 -*-
 """Revit 2026 (.NET 8) API helpers for Room Ceiling & Skirting (Wall / Railing)."""
 
+import datetime
 import math
 import Autodesk.Revit.DB as DB
 
-from t3pro.Snippets._compat import clr_namespace, disposing, eid_value, elem_name, net_list
+from t3pro.Snippets._compat import clr_namespace, disposing, eid_value, elem_name, get_log_path, net_list
 from t3pro.Snippets import _room_geometry as rg
+
+
+def _log_op_error(op, exc):
+    """Append contextual Room Revit API error to dynamic log file."""
+    try:
+        log_path = get_log_path("revit_ops_errors.log")
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(u"{} | {} | {}\n".format(ts, op, exc))
+    except Exception:
+        pass
 
 
 class T3ProRoomElementWarnings(DB.IFailuresPreprocessor):
@@ -17,8 +29,8 @@ class T3ProRoomElementWarnings(DB.IFailuresPreprocessor):
             for failure in accessor.GetFailureMessages():
                 if failure.GetSeverity() == DB.FailureSeverity.Warning:
                     accessor.DeleteWarning(failure)
-        except Exception:
-            pass
+        except Exception as ex:
+            _log_op_error(u"T3ProRoomElementWarnings.PreprocessFailures", ex)
         return DB.FailureProcessingResult.Continue
 
 
@@ -35,8 +47,8 @@ class T3ProRoomSilentRollback(DB.IFailuresPreprocessor):
                     accessor.DeleteWarning(failure)
                 elif sev == DB.FailureSeverity.Error:
                     has_error = True
-        except Exception:
-            pass
+        except Exception as ex:
+            _log_op_error(u"T3ProRoomSilentRollback.PreprocessFailures", ex)
         if has_error:
             try:
                 accessor.SetClearAfterRollback(True)
@@ -491,8 +503,13 @@ def create_room_skirting_walls(
                             if join_host and host_wall is not None:
                                 try:
                                     DB.JoinGeometryUtils.JoinGeometry(doc, w, host_wall)
-                                except Exception:
-                                    pass
+                                except Exception as ex:
+                                    _log_op_error(
+                                        u"Skirting.JoinGeometry(room={}, host={})".format(
+                                            eid_value(room.Id), eid_value(host_wall.Id)
+                                        ),
+                                        ex,
+                                    )
                             created.append(w)
                         except Exception as ex:
                             errors.append(u"Skirting wall: {}".format(ex))
@@ -572,8 +589,10 @@ def create_room_skirting_railings(
     return created, errors
 
 
-def run_room_ceiling_and_skirting(doc, rooms, ceiling_opts=None, skirting_opts=None):
-    """Run Ceiling + Skirting inside 1 TransactionGroup for single-step Ctrl+Z."""
+def run_room_ceiling_and_skirting(
+    doc, rooms, ceiling_opts=None, skirting_opts=None, use_transaction_group=True
+):
+    """Run Ceiling + Skirting, optionally inside its own TransactionGroup."""
     out = {
         "ceilings": [],
         "skirting": [],
@@ -585,8 +604,7 @@ def run_room_ceiling_and_skirting(doc, rooms, ceiling_opts=None, skirting_opts=N
     if not rooms or (not ceiling_opts and not skirting_opts):
         return out
 
-    with disposing(DB.TransactionGroup(doc, "T3Lab Pro: Room to Elements")) as grp:
-        grp.Start()
+    def _run_body():
         if ceiling_opts:
             cs, cerrs, cnotes = create_room_ceilings(
                 doc,
@@ -626,8 +644,14 @@ def run_room_ceiling_and_skirting(doc, rooms, ceiling_opts=None, skirting_opts=N
             out["skirting"] = sks
             out["skirting_errors"] = serrs
 
-        if out["ceilings"] or out["skirting"]:
-            grp.Assimilate()
-        else:
-            grp.RollBack()
+    if use_transaction_group:
+        with disposing(DB.TransactionGroup(doc, "T3Lab Pro: Room to Elements")) as grp:
+            grp.Start()
+            _run_body()
+            if out["ceilings"] or out["skirting"]:
+                grp.Assimilate()
+            else:
+                grp.RollBack()
+    else:
+        _run_body()
     return out

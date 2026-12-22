@@ -14,16 +14,13 @@ import os
 import traceback
 import Autodesk.Revit.DB as DB
 from bh_Snippets._compat import eid_value, net_list
-
-_DEBUG_LOG = r"E:\CAD_to_Revit_WF\projects\room_text_debug.log"
+from t3pro.Snippets._compat import get_log_path
 
 
 def _log_line(msg):
     try:
-        d = os.path.dirname(_DEBUG_LOG)
-        if not os.path.isdir(d):
-            os.makedirs(d)
-        with open(_DEBUG_LOG, "a", encoding="utf-8") as f:
+        log_path = get_log_path("room_text_debug.log")
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(msg + "\n")
     except Exception:
         pass

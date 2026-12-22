@@ -1994,57 +1994,66 @@
                                                     Padding="10,8" Background="{StaticResource T3.SurfaceSunken}"
                                                     BorderBrush="{StaticResource T3.Border}" BorderThickness="1"
                                                     CornerRadius="4">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="10"/>
-                                                        <ColumnDefinition Width="110"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <Grid.RowDefinitions>
-                                                        <RowDefinition Height="Auto"/>
-                                                        <RowDefinition Height="26"/>
-                                                        <RowDefinition Height="54"/>
-                                                        <RowDefinition Height="54"/>
-                                                        <RowDefinition Height="24"/>
-                                                        <RowDefinition Height="Auto"/>
-                                                    </Grid.RowDefinitions>
-                                                    <TextBlock Grid.Row="0" Grid.ColumnSpan="3"
-                                                               Text="JOIN WALL (GAPS &amp; IN-GAP LAYERS)"
+                                                <StackPanel>
+                                                    <TextBlock Text="JOIN WALL (GAPS &amp; IN-GAP LAYERS)"
                                                                Style="{StaticResource T3.Label}" Margin="0,0,0,4"/>
-                                                    <CheckBox x:Name="chk_wall_auto_join" Grid.Row="1" Grid.ColumnSpan="3"
-                                                              Content="Join Wall after create" IsChecked="False"
-                                                              Style="{StaticResource T3.CheckBox}"
-                                                              ToolTip="Automatically join gaps across selected in-gap CAD layers right after creating walls"/>
-                                                    <StackPanel Grid.Row="2" Grid.Column="0">
-                                                        <TextBlock Text="JOIN MODE" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
-                                                        <ComboBox x:Name="cmb_wall_join_mode" Style="{StaticResource T3.ComboBox}"
-                                                                  SelectionChanged="wall_join_mode_changed"/>
-                                                    </StackPanel>
-                                                    <StackPanel Grid.Row="2" Grid.Column="2">
-                                                        <TextBlock x:Name="lbl_wall_join_max_gap" Text="MAX GAP" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
-                                                        <TextBox x:Name="txt_wall_join_max_gap" Style="{StaticResource T3.TextBox}"
-                                                                 ToolTip="Maximum gap length to bridge between walls"/>
-                                                    </StackPanel>
-                                                    <StackPanel Grid.Row="3" Grid.Column="0">
-                                                        <TextBlock Text="GAP LAYERS (BETWEEN WALLS)" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
-                                                        <TextBox x:Name="txt_wall_join_layers_summary" Style="{StaticResource T3.TextBox}"
-                                                                 IsReadOnly="True" Text="(None selected)"/>
-                                                    </StackPanel>
-                                                    <StackPanel Grid.Row="3" Grid.Column="2" VerticalAlignment="Bottom">
-                                                        <Button x:Name="btn_pick_gap_layers" Content="Pick Layers..."
+                                                    <Grid Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="10"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <CheckBox x:Name="chk_wall_auto_join" Grid.Column="0"
+                                                                  Content="Join Wall after create" IsChecked="False"
+                                                                  VerticalAlignment="Center"
+                                                                  Style="{StaticResource T3.CheckBox}"
+                                                                  ToolTip="Automatically join gaps across selected in-gap CAD layers right after creating walls"/>
+                                                        <Button x:Name="btn_join_existing_walls" Grid.Column="2"
+                                                                Content="Join Existing Walls" Padding="12,0"
                                                                 Style="{StaticResource T3.Button.Secondary}"
-                                                                Click="pick_gap_layers_clicked"/>
-                                                    </StackPanel>
-                                                    <CheckBox x:Name="chk_wall_join_corners" Grid.Row="4" Grid.ColumnSpan="3"
-                                                              Content="Extend corner / T-gaps" IsChecked="True"
-                                                              Style="{StaticResource T3.CheckBox}"
-                                                              ToolTip="Extend free wall ends to perpendicular walls when a selected CAD layer bridges the corner gap"/>
-                                                    <Button x:Name="btn_join_existing_walls" Grid.Row="5" Grid.ColumnSpan="3"
-                                                            Content="Join Existing Walls" Margin="0,6,0,0"
-                                                            Style="{StaticResource T3.Button.Secondary}"
-                                                            Click="join_existing_walls_clicked"
-                                                            ToolTip="Join selected walls (or all straight walls on the active level if none selected)"/>
-                                                </Grid>
+                                                                Click="join_existing_walls_clicked"
+                                                                ToolTip="Join selected walls (or all straight walls on the active level if none selected)"/>
+                                                    </Grid>
+                                                    <Expander Header="Join Wall Settings" IsExpanded="False" Margin="0,4,0,0"
+                                                              Foreground="{StaticResource T3.TextSecondary}" FontSize="12">
+                                                        <Grid Margin="0,6,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="10"/>
+                                                                <ColumnDefinition Width="110"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="54"/>
+                                                                <RowDefinition Height="54"/>
+                                                                <RowDefinition Height="24"/>
+                                                            </Grid.RowDefinitions>
+                                                            <StackPanel Grid.Row="0" Grid.Column="0">
+                                                                <TextBlock Text="JOIN MODE" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
+                                                                <ComboBox x:Name="cmb_wall_join_mode" Style="{StaticResource T3.ComboBox}"
+                                                                          SelectionChanged="wall_join_mode_changed"/>
+                                                            </StackPanel>
+                                                            <StackPanel Grid.Row="0" Grid.Column="2">
+                                                                <TextBlock x:Name="lbl_wall_join_max_gap" Text="MAX GAP" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
+                                                                <TextBox x:Name="txt_wall_join_max_gap" Style="{StaticResource T3.TextBox}"
+                                                                         ToolTip="Maximum gap length to bridge between walls"/>
+                                                            </StackPanel>
+                                                            <StackPanel Grid.Row="1" Grid.Column="0">
+                                                                <TextBlock Text="GAP LAYERS (BETWEEN WALLS)" Style="{StaticResource T3.Label}" Margin="0,0,0,3"/>
+                                                                <TextBox x:Name="txt_wall_join_layers_summary" Style="{StaticResource T3.TextBox}"
+                                                                         IsReadOnly="True" Text="(None selected)"/>
+                                                            </StackPanel>
+                                                            <StackPanel Grid.Row="1" Grid.Column="2" VerticalAlignment="Bottom">
+                                                                <Button x:Name="btn_pick_gap_layers" Content="Pick Layers..."
+                                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                                        Click="pick_gap_layers_clicked"/>
+                                                            </StackPanel>
+                                                            <CheckBox x:Name="chk_wall_join_corners" Grid.Row="2" Grid.ColumnSpan="3"
+                                                                      Content="Extend corner / T-gaps" IsChecked="True"
+                                                                      Style="{StaticResource T3.CheckBox}"
+                                                                      ToolTip="Extend free wall ends to perpendicular walls when a selected CAD layer bridges the corner gap"/>
+                                                        </Grid>
+                                                    </Expander>
+                                                </StackPanel>
                                             </Border>
 
                                             <TextBlock x:Name="txt_wall_hint" Grid.Row="10" Grid.ColumnSpan="3" Style="{StaticResource T3.Caption}" TextWrapping="Wrap"
