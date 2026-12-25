@@ -16,6 +16,8 @@ import math
 # layout preview and the real placement so they can never drift apart.
 SHEET_MARGIN_FT = 0.066
 A1_FT = (2.759, 1.949)                  # 841 x 594 mm
+DEFAULT_ELEV_HEIGHT_FT = 10.0           # matches SheetGenDialog mockup preview
+ELEV_Z_MARGIN_FT = 0.5                  # small top/bottom margin (~150 mm)
 DIRECTIONS = ('North', 'East', 'South', 'West')
 ENLARGED_PREFIX = 'ENLARGED PLAN'
 
@@ -323,27 +325,30 @@ class RoomSheetGen(object):
     def _offset_bbox(bbox, offset=1):
         DB = api()
         new_bbox = DB.BoundingBoxXYZ()
-        new_bbox.Min = DB.XYZ(bbox.Min.X - offset, bbox.Min.Y - offset, bbox.Min.Z - offset)
-        new_bbox.Max = DB.XYZ(bbox.Max.X + offset, bbox.Max.Y + offset, bbox.Max.Z + offset)
+        new_bbox.Min = DB.XYZ(bbox.Min.X - offset, bbox.Min.Y - offset, bbox.Min.Z)
+        new_bbox.Max = DB.XYZ(bbox.Max.X + offset, bbox.Max.Y + offset, bbox.Max.Z)
         return new_bbox
 
     def _find_plan_view_for_level(self, level_id):
-        """A floor plan of the level to host the elevation marker; skips this
-        tool's own ENLARGED PLAN views, prefers an uncropped one."""
+        """A floor plan of the level to host the elevation marker; prefers a
+        non-ENLARGED uncropped plan, then non-ENLARGED cropped, then ENLARGED."""
         DB = api()
         fallback = None
+        enlarged_fallback = None
         for v in DB.FilteredElementCollector(self.doc).OfClass(DB.ViewPlan) \
                 .WhereElementIsNotElementType().ToElements():
             if (v.IsTemplate or v.ViewType != DB.ViewType.FloorPlan
                     or v.GenLevel is None or v.GenLevel.Id != level_id):
                 continue
             if v.Name.upper().startswith(ENLARGED_PREFIX):
+                if enlarged_fallback is None or (not v.CropBoxActive and enlarged_fallback.CropBoxActive):
+                    enlarged_fallback = v
                 continue
             if not v.CropBoxActive:
                 return v
             if fallback is None:
                 fallback = v
-        return fallback
+        return fallback if fallback is not None else enlarged_fallback
 
     def _create_interior_elevation_view(self, marker, host_plan, idx,
                                         cropbox_visible, max_dim, offset, elev_template_id):
@@ -399,6 +404,10 @@ class RoomSheetGen(object):
             try:
                 if probe.HasStarted():
                     probe.RollBack()
+            except Exception:
+                pass
+            try:
+                probe.Dispose()
             except Exception:
                 pass
         if candidates:
@@ -490,6 +499,21 @@ class RoomSheetGen(object):
                 self._fail("Elevation error for room {}: {}".format(room_item.Number, ex))
         return result
 
+    def _apply_elevation_crop_height(self, ev, z_min, z_max):
+        """Fit elevation CropBox vertical range (local Y) to room height."""
+        DB = api()
+        try:
+            cb = ev.CropBox
+            origin_z = cb.Transform.Origin.Z
+            local_y_min = z_min - origin_z
+            local_y_max = z_max - origin_z
+            if local_y_max > local_y_min:
+                cb.Min = DB.XYZ(cb.Min.X, local_y_min, cb.Min.Z)
+                cb.Max = DB.XYZ(cb.Max.X, local_y_max, cb.Max.Z)
+                ev.CropBox = cb
+        except Exception as ex:
+            self.log.debug("Elevation CropBox height skipped: {}".format(ex))
+
     def _create_elevations(self, room_item, room, room_bbox, offset, result):
         DB = api()
         host_plan = self._find_plan_view_for_level(room.LevelId)
@@ -499,6 +523,9 @@ class RoomSheetGen(object):
         center = room.Location.Point
         max_dim = max(room_bbox.Max.X - room_bbox.Min.X,
                       room_bbox.Max.Y - room_bbox.Min.Y) + offset * 2
+        raw_h = room_bbox.Max.Z - room_bbox.Min.Z
+        z_min = room_bbox.Min.Z - ELEV_Z_MARGIN_FT
+        z_max = (room_bbox.Max.Z if raw_h > 0.1 else room_bbox.Min.Z + DEFAULT_ELEV_HEIGHT_FT) + ELEV_Z_MARGIN_FT
         elev_template_id = self.opt['elevation_template_id']
         cropbox_visible = self.opt['cropbox_visible']
         # Most capable marker type; nothing hosts 4 -> 4 single markers rotated 90 deg.
@@ -527,6 +554,7 @@ class RoomSheetGen(object):
                                 marker, host_plan, idx, cropbox_visible, max_dim,
                                 offset, elev_template_id)
                             self.doc.Regenerate()
+                            self._apply_elevation_crop_height(ev, z_min, z_max)
                             self._finalize_elevation_name(ev, room_item)
                         result['elevations'].append(ev)
                     except Exception as ex:
@@ -551,6 +579,7 @@ class RoomSheetGen(object):
                                 DB.ElementTransformUtils.RotateElement(
                                     self.doc, marker_i.Id, axis, i * math.pi / 2.0)
                             self.doc.Regenerate()
+                            self._apply_elevation_crop_height(ev, z_min, z_max)
                             self._finalize_elevation_name(ev, room_item)
                         result['elevations'].append(ev)
                     except Exception as ex:
@@ -665,11 +694,12 @@ class RoomSheetGen(object):
             for ev, c in zip(result.get('elevations', [])[:4], elev_centers):
                 self._place_viewport_centered(elev_sheet, ev.Id, c[0], c[1], usable)
 
-    def layout(self, result, titleblock_id, combined):
-        """Sheets of one room in one TransactionGroup: all or nothing."""
-        with transaction(self.doc, "Layout room sheets", group=True):
-            sheets = self._layout_room_sheets(result, titleblock_id, combined)
-        return sheets
+    def layout(self, result, titleblock_id, combined, use_group=True):
+        """Sheets of one room (in its own TransactionGroup by default)."""
+        if use_group:
+            with transaction(self.doc, "Layout room sheets", group=True):
+                return self._layout_room_sheets(result, titleblock_id, combined)
+        return self._layout_room_sheets(result, titleblock_id, combined)
 
     def _layout_room_sheets(self, result, titleblock_id, combined):
         room_item = result['room_item']

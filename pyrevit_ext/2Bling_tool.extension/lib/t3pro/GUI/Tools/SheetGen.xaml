@@ -1873,7 +1873,8 @@
                                                         <Grid>
                                                             <TextBlock x:Name="row_is_selected_text" Text="{Binding IsSelected}" Visibility="Collapsed"/>
                                                             <CheckBox IsChecked="{Binding Text, ElementName=row_is_selected_text, Mode=OneWay}"
-                                                                      Style="{StaticResource T3.CheckBox.Cell}"/>
+                                                                      Style="{StaticResource T3.CheckBox.Cell}"
+                                                                      Click="room_row_checkbox_clicked"/>
                                                         </Grid>
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>

@@ -69,6 +69,7 @@ from Autodesk.Revit.UI import TaskDialog
 from t3pro.GUI.WPF_Base import T3WPFWindow, to_items_source
 # Crop offset = model length (project unit); header strip = paper size (mm
 # in a metric project, inches in an imperial one). Read per window.
+from t3pro.Snippets._compat import eid_value, get_log_path
 from t3pro.Snippets._units import project_length_unit, paper_unit, MILLIMETERS
 from t3pro.Snippets import sheetgen as sg     # the Revit side, shared with generate_room_views
 
@@ -110,8 +111,6 @@ if lib_dir not in sys.path:
     sys.path.insert(0, lib_dir)
 
 XAML_FILE  = os.path.join(os.path.dirname(__file__), 'Tools', 'SheetGen.xaml')
-
-from t3pro.GUI.ProgressPauseMixin import ProgressPauseMixin
 
 # Defaults the tool has always used, in mm: 1 m of model space around the
 # room, a 70 mm title-block header strip on paper.
@@ -155,6 +154,8 @@ class RoomItem(object):
 
 class CreateRoomPlanWindow(T3WPFWindow):
     """WPF window for creating plan views from rooms."""
+
+    WIRE_TEMPLATED_CLICKS = True
 
     # ProgressPauseMixin — SheetGen.xaml footer progress panel
     PP_PANEL      = "sg_progress_panel"
@@ -333,6 +334,20 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._update_status()
         self._update_mockup()
 
+    def room_row_checkbox_clicked(self, sender, e):
+        """Sync model when clicking directly on a row CheckBox."""
+        try:
+            data_item = getattr(sender, 'DataContext', None)
+            if data_item is not None and hasattr(data_item, 'IsSelected'):
+                data_item.IsSelected = bool(sender.IsChecked)
+                self.room_datagrid.Items.Refresh()
+                self._update_status()
+                self._update_mockup()
+                self.sync_header_checkbox(
+                    self.FindName("chk_all_room_datagrid"), self.room_datagrid, "IsSelected")
+        except Exception as ex:
+            logger.debug("Error handling room checkbox click: {}".format(ex))
+
     def room_row_clicked(self, sender, e):
         """Handle click on a Room List row to toggle its checkbox.
 
@@ -358,6 +373,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     self.room_datagrid.Items.Refresh()
                     self._update_status()
                     self._update_mockup()
+                    self.sync_header_checkbox(
+                        self.FindName("chk_all_room_datagrid"), self.room_datagrid, "IsSelected")
         except Exception as ex:
             logger.debug("Error handling room row click: {}".format(ex))
 
@@ -440,8 +457,12 @@ class CreateRoomPlanWindow(T3WPFWindow):
         creating a temp sheet inside a rolled-back transaction. Cached per
         type so each title block is probed at most once per window.
         """
-        if tb_id in self._tb_size_cache:
-            return self._tb_size_cache[tb_id]
+        key = eid_value(tb_id)
+        if key in self._tb_size_cache:
+            return self._tb_size_cache[key]
+        if doc is None or getattr(doc, 'IsModifiable', False):
+            logger.debug("Document is unavailable or modifiable - falling back to A1")
+            return (2.759, 1.949)
         size = None
         t = Transaction(doc, "T3Lab: Probe Title Block Size")
         try:
@@ -471,10 +492,14 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     t.RollBack()
             except Exception:
                 pass
+            try:
+                t.Dispose()
+            except Exception:
+                pass
         if not size:
             size = (2.759, 1.949)  # A1 fallback
             logger.debug("Title block size probe empty - falling back to A1")
-        self._tb_size_cache[tb_id] = size
+        self._tb_size_cache[key] = size
         return size
 
     def _get_preview_sheet_size(self):
@@ -820,17 +845,85 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._update_status()
 
     # ── Main action ───────────────────────────────────
+    def _log_sheetgen_error(self, ex):
+        try:
+            import io
+            import traceback
+            from datetime import datetime
+            log_file = get_log_path("sheetgen_errors.log")
+            with io.open(log_file, "a", encoding="utf-8") as f:
+                f.write(u"[{}] {}\n{}\n\n".format(
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    ex,
+                    traceback.format_exc(),
+                ))
+        except Exception:
+            pass
+
+    def _clear_generated_sheets_ui(self):
+        self._generated_sheets = []
+        self.cmb_generated_sheets.Items.Clear()
+        self.cmb_generated_sheets.IsEnabled = False
+        self.btn_open_sheet.IsEnabled = False
+
     def create_plans_clicked(self, sender, e):
         if getattr(self, '_sheetgen_running', False):
             return
         self._sheetgen_running = True
+        tg = None
+        pending = False
         try:
-            self._create_plans(sender, e)
-        except (Exception, sg.SheetGenPending) as ex:
+            tg = DB.TransactionGroup(doc, "2Bling: SheetGen")
+            tg.Start()
+            res = self._create_plans(sender, e)
+            if not res:
+                if tg.HasStarted() and not tg.HasEnded():
+                    tg.RollBack()
+                return
+            created_total, msg, close_after = res
+            if self.is_cancelled or not created_total:
+                if tg.HasStarted() and not tg.HasEnded():
+                    tg.RollBack()
+                self._clear_generated_sheets_ui()
+                self.status_text.Text = msg
+                TaskDialog.Show("Create Room Plan", msg)
+            else:
+                if tg.HasStarted() and not tg.HasEnded():
+                    status = tg.Assimilate()
+                    if status == DB.TransactionStatus.Pending:
+                        raise sg.SheetGenPending("Revit is awaiting failure resolution: 2Bling: SheetGen")
+                self.status_text.Text = msg
+                TaskDialog.Show("Create Room Plan", msg)
+                if close_after:
+                    self.Close()          # with a layout the window stays for Open Selected Sheet
+        except sg.SheetGenPending as ex:
+            pending = True
+            self._log_sheetgen_error(ex)
+            logger.error("SheetGen pending failure resolution: {}".format(ex))
+            self.status_text.Text = "Pending Revit failure dialog — see sheetgen_errors.log"
+        except Exception as ex:
+            if tg is not None:
+                try:
+                    if tg.HasStarted() and not tg.HasEnded():
+                        tg.RollBack()
+                except Exception:
+                    pass
+            self._clear_generated_sheets_ui()
             logger.exception("SheetGen creation interrupted: {}".format(ex))
+            self._log_sheetgen_error(ex)
             TaskDialog.Show("Create Room Plan",
-                            "Creation interrupted. Previously committed results remain.\n{}".format(ex))
+                            "Creation interrupted. All changes were rolled back.\n{}".format(ex))
         finally:
+            if tg is not None and not pending:
+                try:
+                    if tg.HasStarted() and not tg.HasEnded():
+                        tg.RollBack()
+                except Exception:
+                    pass
+                try:
+                    tg.Dispose()
+                except Exception:
+                    pass
             self._sheetgen_running = False
             self.end_progress()
 
@@ -843,7 +936,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         selected_rooms = self._get_selected_rooms()
         if not selected_rooms:
             TaskDialog.Show("Create Room Plan", "Please select at least one room.")
-            return
+            return None
 
         do_floor      = bool(self.chk_floor_plan.IsChecked)
         do_ceiling    = bool(self.chk_ceiling_plan.IsChecked)
@@ -852,7 +945,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
         if not do_floor and not do_ceiling and not do_elevations:
             TaskDialog.Show("Create Room Plan", "Please select at least one view type.")
-            return
+            return None
 
         missing = []
         for enabled, type_id, label in (
@@ -866,7 +959,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         if missing or (do_layout and tb_id is None):
             TaskDialog.Show("Create Room Plan", "Missing required types: " +
                             ", ".join(missing + (["Title Block"] if do_layout and tb_id is None else [])))
-            return
+            return None
         try:
             try:
                 offset_ft = self._unit.parse(self.txt_offset.Text)
@@ -881,7 +974,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
                         raise ValueError("Floor plan quantity must be a non-negative integer.")
         except (ValueError, TypeError, OverflowError) as ex:
             TaskDialog.Show("Create Room Plan", "Invalid creation settings: {}".format(ex))
-            return
+            return None
 
         def template_id(combo, mapping):
             name = combo.SelectedItem
@@ -896,7 +989,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
             'floor_template_id': template_id(self.cmb_plan_template, self._plan_template_map),
             'ceiling_template_id': template_id(self.cmb_rcp_template, self._rcp_template_map),
             'elevation_template_id': template_id(self.cmb_elev_template, self._elev_template_map),
-            'offset_ft': self._get_offset(),
+            'offset_ft': offset_ft,
             'cropbox_visible': bool(self.chk_cropbox_visible.IsChecked),
             'strip_side': strip_side, 'strip_ft': strip_ft,
         })
@@ -915,10 +1008,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
         # ── Sheet Layout ────────────────────────────────
         sheets_created = 0
-        self._generated_sheets = []
-        self.cmb_generated_sheets.Items.Clear()
-        self.cmb_generated_sheets.IsEnabled = False
-        self.btn_open_sheet.IsEnabled = False
+        self._clear_generated_sheets_ui()
         if do_layout and room_results and not self.is_cancelled:
             combined = bool(self.rdo_layout_combined.IsChecked)
             for layout_index, result in enumerate(room_results):
@@ -933,7 +1023,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     logger.error("Sheet layout error for {}: {}".format(
                         result['room_item'].Name, ex))
 
-            if self._generated_sheets:
+            if self._generated_sheets and not self.is_cancelled:
                 self.cmb_generated_sheets.Items.Clear()
                 for sh in self._generated_sheets:
                     sheet_num = sh.get_Parameter(DB.BuiltInParameter.SHEET_NUMBER)
@@ -945,21 +1035,19 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
         # ── Result ─────────────────────────────────────
         if self.is_cancelled:
-            msg = "Cancelled — {} view(s) created.".format(created_count)
+            msg = "Cancelled — all changes were rolled back."
         else:
             msg = "{} view(s) created.".format(created_count)
-        if sheets_created:
-            msg += "\n{} sheet(s) created.".format(sheets_created)
+            if sheets_created:
+                msg += "\n{} sheet(s) created.".format(sheets_created)
         if error_count > 0:
             msg += "\n{} error(s) — see output for details.".format(error_count)
 
-        self.status_text.Text = msg
-        TaskDialog.Show("Create Room Plan", msg)
-        if not do_layout:
-            self.Close()          # with a layout the window stays for Open Selected Sheet
+        created_total = created_count + sheets_created
+        return (created_total, msg, (not do_layout))
 
     def _layout_views_on_sheets(self, result, titleblock_id, combined):
-        return self._gen.layout(result, titleblock_id, combined)
+        return self._gen.layout(result, titleblock_id, combined, use_group=False)
 
     # ── Select-all o header cot checkbox ────────────────────────────────
     # toggle_all_rows() nam trong T3WPFWindow: no chay tren grid.Items nen chi
@@ -968,6 +1056,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
     def select_all_room_datagrid_clicked(self, sender, e):
         """Header checkbox: chon/bo chon moi dong dang hien thi cua room_datagrid."""
         self.toggle_all_rows(self.room_datagrid, "IsSelected", sender.IsChecked)
+        self._update_status()
+        self._update_mockup()
 
 
 # ╔╦╗╔═╗╦╔╗╔
