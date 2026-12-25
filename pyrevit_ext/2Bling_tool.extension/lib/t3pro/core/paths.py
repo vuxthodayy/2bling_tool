@@ -7,7 +7,7 @@ task-watcher data directory, the Python interpreter used to launch
 bridge.py, the Claude Desktop config file — is resolved through a single
 JSON file:
 
-    %APPDATA%\\T3LabAI\\mcp_paths.json
+    %LOCALAPPDATA%\\2Bling\\mcp_paths.json
 
 That file lives outside the repo (same folder as mcp_token.txt), so it is
 never committed and never carries any developer's local paths. The first
@@ -32,9 +32,9 @@ _LOCK = threading.RLock()
 
 
 def settings_dir():
-    """The %APPDATA%\\T3LabAI directory, created on first use."""
-    app_data = os.environ.get('APPDATA', os.path.expanduser('~'))
-    d = os.path.join(app_data, 'T3LabAI')
+    """The %LOCALAPPDATA%\\2Bling directory, created on first use."""
+    app_data = os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA') or os.path.expanduser('~')
+    d = os.path.join(app_data, '2Bling')
     try:
         if not os.path.isdir(d):
             os.makedirs(d)
@@ -44,7 +44,7 @@ def settings_dir():
 
 
 def user_data_path(*parts, **kwargs):
-    """Path of a per-user T3Lab data file under %APPDATA%\\T3LabAI.
+    """Path of a per-user 2Bling data file under %LOCALAPPDATA%\\2Bling.
 
     Tools keep their state HERE, never inside the extension folder: the clone
     is updated by git and shared, and state written next to the scripts was

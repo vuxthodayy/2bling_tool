@@ -19,7 +19,7 @@ Three layers, all used by the shared window base and pushbutton scripts:
   guard_handler(fn, owner, name)   wraps one WPF event handler
   handle_dispatcher_exception()    Dispatcher.UnhandledException filter
 
-Every failure is logged to %APPDATA%\\T3LabAI\\errors.log (with the full
+Every failure is logged via get_log_path('errors.log') (with the full
 traceback) and shown ONCE in an English T3 dialog, so a report can be
 diagnosed without digging through the Revit journal.
 
@@ -97,8 +97,8 @@ def first_failure(details):
 
 
 def log_path():
-    base = os.environ.get('APPDATA', '') or os.path.expanduser('~')
-    return os.path.join(base, 'T3LabAI', 'errors.log')
+    from t3pro.Snippets._compat import get_log_path
+    return get_log_path('errors.log')
 
 
 def log_exception(tool, context, details):

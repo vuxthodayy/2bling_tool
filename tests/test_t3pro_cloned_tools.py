@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Static & structural verification for cloned Layout & Sheets and Dim & Anno tools:
-SheetGen, CropSync, DatumSync, PDF Import, ManaSheets, ManaViews, Auto Dimension, ManaAnno.
+SheetGen, CropSync, DatumSync, PDF Import, ManaSheets, ManaViews, BatchOut,
+Auto Dimension, ManaAnno.
 """
 
 import ast
@@ -47,6 +48,7 @@ TOOLS = [
     ("PDF Import", PANEL_DIR, "PDF Import.pushbutton", "GUI/PDFImportDialog.py", "GUI/Tools/PDFImport.xaml"),
     ("ManaSheets", PANEL_DIR, "ManaSheets.pushbutton", "GUI/ManaSheetsDialog.py", "GUI/Tools/ManaSheets.xaml"),
     ("ManaViews", PANEL_DIR, "ManaViews.pushbutton", "GUI/ManaViewsDialog.py", "GUI/Tools/ManaViews.xaml"),
+    ("BatchOut", PANEL_DIR, "BatchOut.pushbutton", "GUI/BatchOutDialog.py", "GUI/Tools/ExportManager.xaml"),
     ("Auto Dimension", DIM_PANEL_DIR, "Auto Dimension.pushbutton", "GUI/AutoDimensionDialog.py", "GUI/Tools/AutoDimension.xaml"),
     ("ManaAnno", DIM_PANEL_DIR, "ManaAnno.pushbutton", "GUI/ManaAnnoDialog.py", "GUI/Tools/ManaAnno.xaml"),
 ]
@@ -55,6 +57,7 @@ EXTRA_XAMLS = [
     ("AdvancedViewManager", "GUI/Tools/AdvancedViewManager.xaml"),
     ("AdvancedViewManagerBatchRename", "GUI/Tools/AdvancedViewManagerBatchRename.xaml"),
     ("DimText", "GUI/Tools/DimText.xaml"),
+    ("ParameterSelector", "GUI/Tools/ParameterSelector.xaml"),
 ]
 
 SHARED_PY = [
@@ -63,20 +66,33 @@ SHARED_PY = [
     "GUI/DataGridColumnFilter.py",
     "GUI/DimTextDialog.py",
     "GUI/GridPendingEdits.py",
+    "GUI/InputLock.py",
+    "GUI/ParameterSelectorDialog.py",
     "GUI/bulk_tick.py",
     "GUI/ErrorGuard.py",
     "GUI/t3_code_ui.py",
     "Snippets/sheetgen.py",
     "Snippets/crop_sync.py",
     "Snippets/datum_sync.py",
+    "Snippets/schedule_data.py",
+    "Snippets/xlsx_table.py",
     "Snippets/_auto_dimension.py",
     "Snippets/_host.py",
     "Snippets/_units.py",
     "core/advanced_view_manager.py",
     "core/mana_sheets.py",
     "core/mana_views.py",
+    "core/paths.py",
+    "core/tool_cli.py",
     "core/view_template.py",
     "Services/__init__.py",
+    "Services/batchout_executor.py",
+    "Services/batchout_handler.py",
+    "Services/batchout_pdf24.py",
+    "Services/batchout_profiles.py",
+    "Services/batchout_refs.py",
+    "Services/batchout_report.py",
+    "Services/sheet_export.py",
     "Services/SheetManager/__init__.py",
     "Services/SheetManager/custom_parameters_dialog.py",
     "Services/SheetManager/custom_parameters_service.py",
@@ -222,15 +238,47 @@ class TestT3ProClonedTools(unittest.TestCase):
             "GUI/ManaViewsDialog.py",
             "GUI/AutoDimensionDialog.py",
             "GUI/ManaAnnoDialog.py",
+            "GUI/BatchOutDialog.py",
             "GUI/Tools/ManaSheets.xaml",
             "GUI/Tools/ManaViews.xaml",
             "GUI/Tools/AutoDimension.xaml",
             "GUI/Tools/ManaAnno.xaml",
+            "GUI/Tools/ExportManager.xaml",
+            "GUI/Tools/ParameterSelector.xaml",
         ):
             with open(os.path.join(T3PRO_DIR, rel.replace("/", os.sep)), "r", encoding="utf-8") as f:
                 txt = f.read()
             for token in forbidden:
                 self.assertNotIn(token, txt, "{} should be pure local (found {})".format(rel, token))
+
+        batchout_forbidden = ("SmartAPIAdapter", "RevitAPILearner", "T3LabAI", "from t3pro.Intelligence.api_learner", "import api_learner")
+        for rel in (
+            "GUI/BatchOutDialog.py",
+            "GUI/ErrorGuard.py",
+            "Services/batchout_executor.py",
+            "Services/batchout_handler.py",
+            "Services/batchout_pdf24.py",
+            "Services/batchout_profiles.py",
+            "Services/batchout_refs.py",
+            "Services/batchout_report.py",
+            "Services/sheet_export.py",
+            "core/paths.py",
+        ):
+            with open(os.path.join(T3PRO_DIR, rel.replace("/", os.sep)), "r", encoding="utf-8") as f:
+                txt = f.read()
+            for token in batchout_forbidden:
+                self.assertNotIn(token, txt, "{} should not reference {} (local-only)".format(rel, token))
+
+        from t3pro.core import paths as t3_paths
+        from t3pro.Services import batchout_pdf24, sheet_export
+        for label, resolved in (
+            ("settings_dir", t3_paths.settings_dir()),
+            ("pdf24_state_dir", batchout_pdf24._state_dir()),
+            ("PROFILES_FOLDER", sheet_export.PROFILES_FOLDER),
+        ):
+            self.assertIn("2Bling", resolved, "{} should live under 2Bling: {}".format(label, resolved))
+            self.assertNotIn("T3LabAI", resolved, "{} must not use T3LabAI: {}".format(label, resolved))
+            self.assertNotIn("T3Lab_BatchOut_Profiles", resolved, "{} must not use legacy T3Lab folder: {}".format(label, resolved))
 
 
 if __name__ == "__main__":

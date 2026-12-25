@@ -76,13 +76,7 @@ from t3pro.Services import batchout_report, batchout_profiles, batchout_refs, ba
 from t3pro.Services.SheetManager.viewsheet_sets_service import ViewSheetSetsService
 from t3pro.Services.batchout_report import DEFAULT_COLUMNS as REPORT_DEFAULT_COLUMNS
 
-try:
-    from t3pro.Intelligence.api_learner import SmartAPIAdapter, RevitAPILearner
-    HAS_API_LEARNER = True
-    _api_learner_err = None
-except Exception as _api_learner_ex:
-    HAS_API_LEARNER = False
-    _api_learner_err = _api_learner_ex
+# Local-only: native Revit export paths used directly without AI api_learner.
 
 
 try:
@@ -108,12 +102,8 @@ except Exception:
 
 
 # ── Machine state, not user files ──
-# Profiles stay in Documents\T3Lab_BatchOut_Profiles (user's shareable files).
-# Crash breadcrumbs are per-machine state under %APPDATA%\T3LabAI\batchout: the
-# marker is fsync'd around EVERY native export call = one OneDrive upload per
-# sheet in Documents. Bad Geometry findings (checks/badgeometry_check.py) live in
-# %APPDATA%\T3LabAI\diagnostics for the same reason; dev/test_user_data_moves.py
-# keeps both sides on the same path.
+# Profiles and crash breadcrumbs are stored under %LOCALAPPDATA%\2Bling\.
+# Keeping crash markers out of OneDrive-synced Documents avoids lock/upload churn.
 CRASH_MARKER_NAME = '_export_crash_marker.json'
 CRASH_HISTORY_NAME = '_export_crash_history.json'
 LEGACY_DIAG_FOLDER = os.path.join(os.path.expanduser('~'), 'Documents', 'T3Lab_Diagnostics')
@@ -236,13 +226,7 @@ def detect_persistent_engine():
         logger.debug("Persistent engine detection failed: {}".format(ex))
     return False
 
-# F6: the api_learner import ran before `logger` existed; surface its failure once.
-if not HAS_API_LEARNER:
-    logger.warning(
-        "BatchOut Intelligence helper unavailable (api_learner); "
-        "smart API adaptation disabled: {}".format(_api_learner_err))
-
-# From the Application, not the document: `revit.doc` is None from the Assistant
+# From the Application, not the document: `revit.doc` is None with no project open.
 # pane / with no project open, and failed at import time.
 from t3pro.Snippets._host import get_revit_version
 REVIT_VERSION = get_revit_version()
@@ -734,7 +718,7 @@ class ExportManagerWindow(T3WPFWindow):
             self._report_columns = list(REPORT_DEFAULT_COLUMNS)
             self._failure_reasons = {}
             self._last_output_file = ''
-            self.profiles_folder = os.path.join(os.path.expanduser('~'), 'Documents', 'T3Lab_BatchOut_Profiles')
+            self.profiles_folder = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), '2Bling', 'BatchOut_Profiles')
             self.latest_setup_file = os.path.join(self.profiles_folder, self.LATEST_SETUP_FILENAME)
 
             # Native-crash breadcrumb: a marker surviving a native export call ==
@@ -766,16 +750,7 @@ class ExportManagerWindow(T3WPFWindow):
             self.naming_pattern = type('_NP', (), {'Text': '{SheetNumber}'})()
 
 
-            if HAS_API_LEARNER:
-                try:
-                    # No web check here: the old weekly revitapidocs.com probe was
-                    # a sync download on the UI thread (100 s timeout).
-                    self.api_adapter = SmartAPIAdapter(self.doc, REVIT_VERSION)
-                except Exception as adapter_ex:
-                    logger.warning("Could not initialize Smart API Adapter: {}".format(adapter_ex))
-                    self.api_adapter = None
-            else:
-                self.api_adapter = None
+            self.api_adapter = None
 
             default_folder = os.path.join(os.path.expanduser('~'), 'Documents', 'Revit Exports')
             self.output_folder.Text = default_folder
