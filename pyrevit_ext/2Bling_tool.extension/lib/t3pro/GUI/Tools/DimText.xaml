@@ -54,7 +54,7 @@
           <SolidColorBrush x:Key="T3.Danger.Border"  Color="#F6D5D5"/>
 
           <!-- Amber CHỈ dùng cho dòng copyright ở footer. Không button, không border, không nhãn khác. -->
-          <SolidColorBrush x:Key="T3.Copyright.Fg"   Color="#F59E0B"/>
+          <SolidColorBrush x:Key="T3.Copyright.Fg"   Color="#094471"/>
 
           <!-- Cam CHỈ dùng cho tiến trình đang chạy. Không button, không border, không brand. -->
           <SolidColorBrush x:Key="T3.Progress.Track" Color="#ECECEF"/>
@@ -162,7 +162,7 @@
             <Setter Property="FontSize"   Value="{StaticResource T3.Size.Label}"/>
             <Setter Property="Foreground" Value="{StaticResource T3.Copyright.Fg}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Text" Value="© Copyright by T3Lab"/>
+            <Setter Property="Text" Value="2Bling tool · Based on T3Lab (GPLv3)"/>
           </Style>
 
           <Style x:Key="T3.Mono" TargetType="TextBlock">

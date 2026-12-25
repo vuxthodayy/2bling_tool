@@ -54,7 +54,7 @@
           <SolidColorBrush x:Key="T3.Danger.Border"  Color="#F6D5D5"/>
 
           <!-- Amber CHỈ dùng cho dòng copyright ở footer. Không button, không border, không nhãn khác. -->
-          <SolidColorBrush x:Key="T3.Copyright.Fg"   Color="#F59E0B"/>
+          <SolidColorBrush x:Key="T3.Copyright.Fg"   Color="#094471"/>
 
           <!-- Cam CHỈ dùng cho tiến trình đang chạy. Không button, không border, không brand. -->
           <SolidColorBrush x:Key="T3.Progress.Track" Color="#ECECEF"/>
@@ -162,7 +162,7 @@
             <Setter Property="FontSize"   Value="{StaticResource T3.Size.Label}"/>
             <Setter Property="Foreground" Value="{StaticResource T3.Copyright.Fg}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Text" Value="© Copyright by T3Lab"/>
+            <Setter Property="Text" Value="2Bling tool · Based on T3Lab (GPLv3)"/>
           </Style>
 
           <Style x:Key="T3.Mono" TargetType="TextBlock">
@@ -1746,15 +1746,6 @@
                             <TextBlock Text="Annotation Manager" Style="{StaticResource T3.Title}"/>
                             <TextBlock Text="Find, rename and clean up dimensions and text notes" Style="{StaticResource T3.Subtitle}"/>
                         </StackPanel>
-                        <!-- AI MODE BADGE — chuẩn T3 (T3LAB_UI_STANDARD.md § AI Mode). Code: init_ai_badge() -->
-                        <Border x:Name="ai_mode_badge" Style="{StaticResource T3.Pill}" Margin="16,0,0,0"
-                                 Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="&#xEA80;" Style="{StaticResource T3.Icon.Lead}"/>
-                                <TextBlock x:Name="txt_ai_status" Text="AI off" Style="{StaticResource T3.Caption}"
-                                           VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
@@ -2264,14 +2255,6 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                                    <Button x:Name="btn_txt_ai_qa" Style="{StaticResource T3.Button.Secondary}"
-                                                            Margin="0,0,8,0" Click="on_txt_ai_qa_clicked"
-                                                            ToolTip="Find typos, casing and abbreviation issues in the checked text notes (or the first 30). Fixes are staged - review, then Apply Changes">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="&#xEA80;" Style="{StaticResource T3.Icon.Lead}"/>
-                                                            <TextBlock Text="AI Spellcheck" VerticalAlignment="Center"/>
-                                                        </StackPanel>
-                                                    </Button>
                                                     <Button x:Name="btn_txt_apply" Content="Apply Changes" Style="{StaticResource T3.Button.Secondary}"
                                                             IsEnabled="False" ToolTipService.ShowOnDisabled="True" Click="txt_apply"
                                                             ToolTip="Write the yellow cells to the model in one step (one Undo)"/>

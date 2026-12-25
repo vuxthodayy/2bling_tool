@@ -11,7 +11,7 @@ Test: dev/test_tools_create_domain.py.
 
 import math
 
-from t3pro.Snippets._compat import clr_namespace
+from t3pro.Snippets._compat import clr_namespace, eid_value
 from Autodesk.Revit.DB import (
     FilteredElementCollector,
     BuiltInCategory,
@@ -311,11 +311,8 @@ def _get_grid_reference(grid, view):
 
 
 def element_id_int(elem_id):
-    """Return the integer value of an ElementId — compatible with Revit 2025+."""
-    try:
-        return elem_id.Value          # Revit 2024+
-    except AttributeError:
-        return elem_id.IntegerValue   # Revit 2023 and earlier
+    """Return the integer value of an ElementId — compatible with Revit 2024-2027."""
+    return eid_value(elem_id)
 
 
 def _collect_facade_walls(doc, view, perimeter_tol):

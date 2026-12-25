@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Static & structural verification for cloned Layout & Sheets tools:
-SheetGen, CropSync, DatumSync, PDF Import, ManaSheets, ManaViews.
+"""Static & structural verification for cloned Layout & Sheets and Dim & Anno tools:
+SheetGen, CropSync, DatumSync, PDF Import, ManaSheets, ManaViews, Auto Dimension, ManaAnno.
 """
 
 import ast
@@ -16,6 +16,7 @@ EXT_ROOT = os.path.join(REPO_ROOT, "pyrevit_ext", "2Bling_tool.extension")
 LIB_DIR = os.path.join(EXT_ROOT, "lib")
 T3PRO_DIR = os.path.join(LIB_DIR, "t3pro")
 PANEL_DIR = os.path.join(EXT_ROOT, "2Bling tool.tab", "Layout & Sheets.panel")
+DIM_PANEL_DIR = os.path.join(EXT_ROOT, "2Bling tool.tab", "Dim & Anno.panel")
 
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
@@ -40,23 +41,27 @@ CTRL_PREFIXES = (
 )
 
 TOOLS = [
-    ("SheetGen", "SheetGen.pushbutton", "GUI/SheetGenDialog.py", "GUI/Tools/SheetGen.xaml"),
-    ("CropSync", "CropSync.pushbutton", "GUI/CropSyncDialog.py", "GUI/Tools/CropSync.xaml"),
-    ("DatumSync", "DatumSync.pushbutton", "GUI/DatumSyncDialog.py", "GUI/Tools/DatumSync.xaml"),
-    ("PDF Import", "PDF Import.pushbutton", "GUI/PDFImportDialog.py", "GUI/Tools/PDFImport.xaml"),
-    ("ManaSheets", "ManaSheets.pushbutton", "GUI/ManaSheetsDialog.py", "GUI/Tools/ManaSheets.xaml"),
-    ("ManaViews", "ManaViews.pushbutton", "GUI/ManaViewsDialog.py", "GUI/Tools/ManaViews.xaml"),
+    ("SheetGen", PANEL_DIR, "SheetGen.pushbutton", "GUI/SheetGenDialog.py", "GUI/Tools/SheetGen.xaml"),
+    ("CropSync", PANEL_DIR, "CropSync.pushbutton", "GUI/CropSyncDialog.py", "GUI/Tools/CropSync.xaml"),
+    ("DatumSync", PANEL_DIR, "DatumSync.pushbutton", "GUI/DatumSyncDialog.py", "GUI/Tools/DatumSync.xaml"),
+    ("PDF Import", PANEL_DIR, "PDF Import.pushbutton", "GUI/PDFImportDialog.py", "GUI/Tools/PDFImport.xaml"),
+    ("ManaSheets", PANEL_DIR, "ManaSheets.pushbutton", "GUI/ManaSheetsDialog.py", "GUI/Tools/ManaSheets.xaml"),
+    ("ManaViews", PANEL_DIR, "ManaViews.pushbutton", "GUI/ManaViewsDialog.py", "GUI/Tools/ManaViews.xaml"),
+    ("Auto Dimension", DIM_PANEL_DIR, "Auto Dimension.pushbutton", "GUI/AutoDimensionDialog.py", "GUI/Tools/AutoDimension.xaml"),
+    ("ManaAnno", DIM_PANEL_DIR, "ManaAnno.pushbutton", "GUI/ManaAnnoDialog.py", "GUI/Tools/ManaAnno.xaml"),
 ]
 
 EXTRA_XAMLS = [
     ("AdvancedViewManager", "GUI/Tools/AdvancedViewManager.xaml"),
     ("AdvancedViewManagerBatchRename", "GUI/Tools/AdvancedViewManagerBatchRename.xaml"),
+    ("DimText", "GUI/Tools/DimText.xaml"),
 ]
 
 SHARED_PY = [
     "GUI/ProgressPauseMixin.py",
     "GUI/AdvancedViewManagerDialog.py",
     "GUI/DataGridColumnFilter.py",
+    "GUI/DimTextDialog.py",
     "GUI/GridPendingEdits.py",
     "GUI/bulk_tick.py",
     "GUI/ErrorGuard.py",
@@ -64,6 +69,7 @@ SHARED_PY = [
     "Snippets/sheetgen.py",
     "Snippets/crop_sync.py",
     "Snippets/datum_sync.py",
+    "Snippets/_auto_dimension.py",
     "Snippets/_host.py",
     "Snippets/_units.py",
     "core/advanced_view_manager.py",
@@ -86,8 +92,8 @@ SHARED_PY = [
 
 
 def _all_cloned_py_paths():
-    paths = [os.path.join(PANEL_DIR, btn, "script.py") for _, btn, _, _ in TOOLS]
-    paths += [os.path.join(T3PRO_DIR, rel.replace("/", os.sep)) for _, _, rel, _ in TOOLS]
+    paths = [os.path.join(panel_dir, btn, "script.py") for _, panel_dir, btn, _, _ in TOOLS]
+    paths += [os.path.join(T3PRO_DIR, rel.replace("/", os.sep)) for _, _, _, rel, _ in TOOLS]
     paths += [os.path.join(T3PRO_DIR, rel.replace("/", os.sep)) for rel in SHARED_PY]
     return paths
 
@@ -96,8 +102,9 @@ class TestT3ProClonedTools(unittest.TestCase):
 
     def test_01_pushbuttons_and_assets_exist(self):
         self.assertTrue(os.path.isfile(os.path.join(PANEL_DIR, "bundle.yaml")))
-        for name, btn, dialog_rel, xaml_rel in TOOLS:
-            btn_dir = os.path.join(PANEL_DIR, btn)
+        self.assertTrue(os.path.isfile(os.path.join(DIM_PANEL_DIR, "bundle.yaml")))
+        for name, panel_dir, btn, dialog_rel, xaml_rel in TOOLS:
+            btn_dir = os.path.join(panel_dir, btn)
             self.assertTrue(os.path.isdir(btn_dir), "Missing pushbutton dir: " + name)
             for asset in ("script.py", "bundle.yaml", "icon.png", "icon.dark.png", "icon.svg", "icon.dark.svg"):
                 self.assertTrue(os.path.isfile(os.path.join(btn_dir, asset)), "Missing {} in {}".format(asset, name))
@@ -109,7 +116,7 @@ class TestT3ProClonedTools(unittest.TestCase):
         self.assertTrue(ok, "compileall failed on 2Bling_tool.extension")
 
     def test_03_xaml_valid_branding_and_xnames(self):
-        for name, _, dialog_rel, xaml_rel in TOOLS:
+        for name, _, _, dialog_rel, xaml_rel in TOOLS:
             xaml_path = os.path.join(T3PRO_DIR, xaml_rel.replace("/", os.sep))
             py_path = os.path.join(T3PRO_DIR, dialog_rel.replace("/", os.sep))
             with open(xaml_path, "r", encoding="utf-8") as f:
@@ -129,8 +136,12 @@ class TestT3ProClonedTools(unittest.TestCase):
             xnames = set(re.findall(r'x:Name="([^"]+)"', xml_text))
             with open(py_path, "r", encoding="utf-8") as f:
                 py_text = f.read()
+            defined_methods = set(re.findall(r"\bdef\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", py_text))
             used_attrs = set(re.findall(r"\bself\.([a-zA-Z_][a-zA-Z0-9_]*)\b", py_text))
-            missing_names = sorted(a for a in used_attrs if a.startswith(CTRL_PREFIXES) and a not in xnames)
+            missing_names = sorted(
+                a for a in used_attrs
+                if a.startswith(CTRL_PREFIXES) and a not in xnames and a not in defined_methods
+            )
             self.assertEqual(missing_names, [], "{} missing x:Name controls: {}".format(name, missing_names))
 
         for name, xaml_rel in EXTRA_XAMLS:
@@ -189,10 +200,12 @@ class TestT3ProClonedTools(unittest.TestCase):
         self.assertTrue(ns.startswith("T3Pro.LayoutTest_"), "Unexpected clr_namespace: " + ns)
 
     def test_06_panel_layout_stylesheet_and_pure_local(self):
-        with open(os.path.join(PANEL_DIR, "bundle.yaml"), "r", encoding="utf-8") as f:
-            bundle_text = f.read()
-        for tool_name, _, _, _ in TOOLS:
-            self.assertIn("- " + tool_name, bundle_text, "Panel bundle.yaml missing " + tool_name)
+        panel_bundles = {}
+        for panel_dir in (PANEL_DIR, DIM_PANEL_DIR):
+            with open(os.path.join(panel_dir, "bundle.yaml"), "r", encoding="utf-8") as f:
+                panel_bundles[panel_dir] = f.read()
+        for tool_name, panel_dir, _, _, _ in TOOLS:
+            self.assertIn("- " + tool_name, panel_bundles[panel_dir], "Panel bundle.yaml missing " + tool_name)
 
         from t3pro.GUI import t3_code_ui
         sheet = t3_code_ui.stylesheet_text()
@@ -200,12 +213,19 @@ class TestT3ProClonedTools(unittest.TestCase):
         self.assertIn('x:Key="T3.Button.Primary"', sheet)
         self.assertIn('x:Key="T3.TextMuted"', sheet)
 
-        forbidden = ("T3LabAssistant", "MCPControl", "ai_bridge")
+        forbidden = (
+            "T3LabAssistant", "MCPControl", "ai_bridge",
+            "btn_txt_ai_qa", "ai_mode_badge", "run_ai_async",
+        )
         for rel in (
             "GUI/ManaSheetsDialog.py",
             "GUI/ManaViewsDialog.py",
+            "GUI/AutoDimensionDialog.py",
+            "GUI/ManaAnnoDialog.py",
             "GUI/Tools/ManaSheets.xaml",
             "GUI/Tools/ManaViews.xaml",
+            "GUI/Tools/AutoDimension.xaml",
+            "GUI/Tools/ManaAnno.xaml",
         ):
             with open(os.path.join(T3PRO_DIR, rel.replace("/", os.sep)), "r", encoding="utf-8") as f:
                 txt = f.read()
