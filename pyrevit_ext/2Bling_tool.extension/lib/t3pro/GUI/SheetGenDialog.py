@@ -48,17 +48,19 @@ clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
 
+from System import Action
 from System.Windows import (
     WindowState, Visibility, Thickness, CornerRadius,
     HorizontalAlignment, VerticalAlignment, FontWeights,
-    GridLength, GridUnitType, Point,
+    GridLength, GridUnitType, Point, LogicalTreeHelper,
 )
 from System.Windows.Controls import Border, Grid, TextBlock, Canvas, DataGridRow, CheckBox, TextBox
 from System.Windows.Input import Keyboard, Key, ModifierKeys, MouseButton, Cursors
 from System.Windows.Media import (
-    SolidColorBrush, Color, VisualTreeHelper, DoubleCollection, PointCollection,
+    SolidColorBrush, Color, VisualTreeHelper, Visual, DoubleCollection, PointCollection,
 )
 from System.Windows.Shapes import Line, Rectangle, Ellipse, Polygon, Polyline
+from System.Windows.Threading import DispatcherPriority
 
 from pyrevit import revit, DB, forms, script
 from Autodesk.Revit.DB import (
@@ -241,9 +243,34 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._unit = project_length_unit(doc)
         self._paper = paper_unit(self._unit)
         self._apply_units()
+        self._wire_preview_events()
         self._update_status()
         self._update_mockup()
         self._initializing = False
+
+    def _wire_preview_events(self):
+        """Attach preview triggers directly in Python so XAML regex wiring
+        cannot silently drop them on .NET 8 pythonnet."""
+        pairs = (
+            (getattr(self, 'room_datagrid', None), 'SelectionChanged', self.room_selection_changed),
+            (getattr(self, 'room_datagrid', None), 'PreviewMouseLeftButtonDown', self.room_row_clicked),
+            (getattr(self, 'room_preview_canvas', None), 'SizeChanged', self.preview_size_changed),
+            (getattr(self, 'btn_toggle_preview', None), 'Click', self.toggle_preview_clicked),
+        )
+        for ctrl, evt_name, handler in pairs:
+            if ctrl is None:
+                continue
+            try:
+                if evt_name == 'SelectionChanged':
+                    ctrl.SelectionChanged += handler
+                elif evt_name == 'PreviewMouseLeftButtonDown':
+                    ctrl.PreviewMouseLeftButtonDown += handler
+                elif evt_name == 'SizeChanged':
+                    ctrl.SizeChanged += handler
+                elif evt_name == 'Click':
+                    ctrl.Click += handler
+            except Exception as ex:
+                self._report_preview_error("wire {}".format(evt_name), ex)
 
     def _apply_units(self):
         """Unit labels + defaults: crop offset in the project unit, header
@@ -310,6 +337,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
                                (self.cmb_rcp_template, self._rcp_template_map),
                                (self.cmb_elev_template, self._elev_template_map),
                                (self.cmb_section_template, self._section_template_map)):
+            combo.Items.Clear()
             combo.Items.Add("<None>")
             for name in sorted(mapping):
                 combo.Items.Add(name)
@@ -398,6 +426,90 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self.pnl_layout_options.IsEnabled = enabled
         self.pnl_layout_options.Opacity = 1.0 if enabled else 0.45
 
+    def _report_preview_error(self, context, ex):
+        """Log full preview traceback to sheetgen_errors.log and show brief status."""
+        self._log_sheetgen_error(ex)
+        logger.error("SheetGen preview error ({}): {}".format(context, ex))
+        try:
+            st = getattr(self, 'status_text', None)
+            if st is not None:
+                st.Text = "Preview error ({}) — see sheetgen_errors.log".format(context)
+        except Exception:
+            pass
+
+    def _get_preview_rows(self):
+        """Resolve the 3 split-grid RowDefinitions (attribute, FindName, or index fallback)."""
+        grid = getattr(self, 'rooms_split_grid', None) or self.FindName('rooms_split_grid')
+        defs = list(grid.RowDefinitions) if grid is not None and hasattr(grid, 'RowDefinitions') else []
+        def _pick(name, idx):
+            el = getattr(self, name, None) or self.FindName(name)
+            if el is None and idx < len(defs):
+                el = defs[idx]
+            return el
+        return (
+            _pick('row_room_grid', 0),
+            _pick('row_preview_splitter', 1),
+            _pick('row_room_preview', 2),
+        )
+
+    def _expand_preview_panel(self):
+        """Make the preview panel, splitter, and RowDefinitions visible immediately."""
+        row_grid, row_split, row_prev = self._get_preview_rows()
+        if row_grid is not None:
+            row_grid.Height = GridLength(0.9, GridUnitType.Star)
+        if row_split is not None:
+            row_split.Height = GridLength(6.0)
+        if row_prev is not None:
+            row_prev.MinHeight = 260.0
+            row_prev.Height = GridLength(1.3, GridUnitType.Star)
+        splitter = getattr(self, 'preview_splitter', None) or self.FindName('preview_splitter')
+        if splitter is not None:
+            splitter.Visibility = Visibility.Visible
+        panel = getattr(self, 'room_preview_panel', None) or self.FindName('room_preview_panel')
+        if panel is not None:
+            panel.Visibility = Visibility.Visible
+        self._preview_open = True
+
+    def _schedule_preview_redraw(self):
+        """Defer viewport fit + redraw until WPF assigns real Canvas dimensions."""
+        try:
+            disp = getattr(self, 'Dispatcher', None)
+            if disp is None:
+                return
+            disp.BeginInvoke(DispatcherPriority.Loaded, Action(self._deferred_preview_redraw))
+        except Exception as ex:
+            self._report_preview_error("schedule redraw", ex)
+
+    def _deferred_preview_redraw(self):
+        if not self._preview_open or self._preview_room is None:
+            return
+        try:
+            canvas = getattr(self, 'room_preview_canvas', None)
+            cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
+            ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
+            if cw <= 10.0 or ch <= 10.0:
+                return
+            cfg, _geom = self._ensure_preview_config(self._preview_room)
+            self._fit_preview_viewport(cfg)
+            self._redraw_room_preview()
+        except Exception as ex:
+            self._report_preview_error("deferred redraw", ex)
+
+    def toggle_preview_clicked(self, sender, e):
+        """Toolbar button: toggle interactive 2D room preview on/off."""
+        try:
+            if self._preview_open:
+                self.hide_preview_clicked(sender, e)
+                return
+            target = self._get_preview_room()
+            if target is None:
+                self.status_text.Text = "No rooms available to preview"
+                return
+            self.room_datagrid.SelectedItem = target
+            self._open_preview_for_room(target)
+        except Exception as ex:
+            self._report_preview_error("toggle preview", ex)
+
     def room_selection_changed(self, sender, e):
         """Handle selected room change to open/update the interactive preview."""
         self._update_status()
@@ -411,7 +523,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._update_mockup()
 
     def room_row_checkbox_clicked(self, sender, e):
-        """Sync model when clicking directly on a row CheckBox."""
+        """Sync model when clicking directly on a row CheckBox and open Preview."""
         try:
             data_item = getattr(sender, 'DataContext', None)
             if data_item is not None and hasattr(data_item, 'IsSelected'):
@@ -421,34 +533,47 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 self._update_mockup()
                 self.sync_header_checkbox(
                     self.FindName("chk_all_room_datagrid"), self.room_datagrid, "IsSelected")
-        except Exception as ex:
-            logger.debug("Error handling room checkbox click: {}".format(ex))
-
-    def room_row_clicked(self, sender, e):
-        """Clicking a row highlights it and opens the interactive 2D preview.
-
-        CheckBox ticks are handled independently by ``room_row_checkbox_clicked``
-        and editable TextBox cells pass through untouched.
-        """
-        try:
-            row = None
-            element = e.OriginalSource
-            while element is not None:
-                if isinstance(element, (TextBox, CheckBox)):
-                    return
-                if isinstance(element, DataGridRow):
-                    row = element
-                    break
-                element = VisualTreeHelper.GetParent(element)
-
-            if row is not None and row.Item is not None:
-                data_item = row.Item
-                row.IsSelected = True
-                self.room_datagrid.SelectedItem = data_item
                 if not getattr(self, '_initializing', False):
                     self._open_preview_for_room(data_item)
         except Exception as ex:
-            logger.debug("Error handling room row click: {}".format(ex))
+            self._report_preview_error("checkbox click", ex)
+
+    def room_row_clicked(self, sender, e):
+        """Clicking a row (or its CheckBox) opens the interactive 2D preview.
+
+        Walks both visual and logical parents so ContentElements (e.g. Run
+        inside DataGridTextColumn) never throw. Editable TextBoxes pass through.
+        """
+        try:
+            row = None
+            in_checkbox = False
+            in_textbox = False
+            element = e.OriginalSource
+            while element is not None:
+                if isinstance(element, TextBox):
+                    in_textbox = True
+                elif isinstance(element, CheckBox):
+                    in_checkbox = True
+                if isinstance(element, DataGridRow):
+                    row = element
+                    break
+                parent = None
+                if isinstance(element, Visual):
+                    parent = VisualTreeHelper.GetParent(element)
+                if parent is None:
+                    parent = LogicalTreeHelper.GetParent(element)
+                element = parent
+
+            if in_textbox or row is None or row.Item is None:
+                return
+            data_item = row.Item
+            if not in_checkbox:
+                row.IsSelected = True
+                self.room_datagrid.SelectedItem = data_item
+            if not getattr(self, '_initializing', False):
+                self._open_preview_for_room(data_item)
+        except Exception as ex:
+            self._report_preview_error("row click", ex)
 
     def mockup_setting_changed(self, sender, e):
         """Handle view checkbox or ComboBox changes to redraw mockup."""
@@ -466,11 +591,53 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._update_mockup()
 
     # ── Interactive 2D Room Preview ───────────────────
+    def _fallback_room_geometry(self, room_item):
+        """Minimal room bbox + marker center fallback when full extraction fails."""
+        rid = getattr(room_item, 'RoomId', -1)
+        room_bbox = (0.0, 0.0, 15.0, 12.0)
+        room_z = (0.0, sg.DEFAULT_ELEV_HEIGHT_FT)
+        try:
+            el = getattr(room_item, 'Element', None)
+            bb = el.get_BoundingBox(None) if el is not None else None
+            if bb is not None:
+                x0, y0, z0 = float(bb.Min.X), float(bb.Min.Y), float(bb.Min.Z)
+                x1, y1, z1 = float(bb.Max.X), float(bb.Max.Y), float(bb.Max.Z)
+                if x1 < x0:
+                    x0, x1 = x1, x0
+                if y1 < y0:
+                    y0, y1 = y1, y0
+                if z1 <= z0:
+                    z1 = z0 + sg.DEFAULT_ELEV_HEIGHT_FT
+                if x1 > x0 and y1 > y0:
+                    room_bbox = (x0, y0, x1, y1)
+                    room_z = (z0, z1)
+        except Exception as ex:
+            self._log_sheetgen_error(ex)
+        return {
+            'room_id': rid,
+            'room_bbox': room_bbox,
+            'room_z': room_z,
+            'marker_center': ((room_bbox[0] + room_bbox[2]) * 0.5,
+                              (room_bbox[1] + room_bbox[3]) * 0.5),
+            'room_loops': [],
+            'walls': [],
+            'doors': [],
+            'windows': [],
+            'columns': [],
+        }
+
     def _ensure_preview_config(self, room_item):
         """Lazily build and cache RoomPreviewConfig + architectural plan geometry."""
         rid = room_item.RoomId
         off = self._get_offset()
-        geom = sg.extract_room_plan_geometry(doc, room_item.Element, off, self._plan_geom_cache)
+        try:
+            geom = sg.extract_room_plan_geometry(doc, room_item.Element, off, self._plan_geom_cache)
+            if geom.get('warnings'):
+                for w in geom['warnings']:
+                    self._log_sheetgen_error(RuntimeError("Room {} preview warning: {}".format(rid, w)))
+        except Exception as ex:
+            self._report_preview_error("extract geometry", ex)
+            geom = self._fallback_room_geometry(room_item)
         cfg = self._preview_configs.get(rid)
         if cfg is None:
             cfg = RoomPreviewConfig(
@@ -516,25 +683,33 @@ class CreateRoomPlanWindow(T3WPFWindow):
             room_item.Number, room_item.Name, lvl, w_mm, h_mm)
 
     def _open_preview_for_room(self, room_item):
-        """Expand the preview panel (if collapsed) and display ``room_item``."""
+        """Expand the preview panel FIRST, then load geometry and render ``room_item``."""
         if room_item is None:
             return
         self._preview_room = room_item
-        cfg, _geom = self._ensure_preview_config(room_item)
-        if not self._preview_open:
-            self.row_room_grid.Height = GridLength(45.0, GridUnitType.Star)
-            self.row_preview_panel.Height = GridLength(55.0, GridUnitType.Star)
-            self.row_preview_panel.MinHeight = 180.0
-            self.preview_splitter.Visibility = Visibility.Visible
-            self.room_preview_panel.Visibility = Visibility.Visible
-            self._preview_open = True
+        try:
+            self._expand_preview_panel()
             try:
                 self.room_datagrid.ScrollIntoView(room_item)
-            except Exception:
-                pass
-        self._update_preview_header(room_item, cfg)
-        self._fit_preview_viewport(cfg)
-        self._redraw_room_preview()
+            except Exception as ex:
+                self._log_sheetgen_error(ex)
+        except Exception as ex:
+            self._report_preview_error("expand panel", ex)
+            return
+
+        try:
+            cfg, _geom = self._ensure_preview_config(room_item)
+            self._update_preview_header(room_item, cfg)
+            canvas = getattr(self, 'room_preview_canvas', None)
+            cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
+            ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
+            if cw > 10.0 and ch > 10.0:
+                self._fit_preview_viewport(cfg)
+                self._redraw_room_preview()
+            else:
+                self._schedule_preview_redraw()
+        except Exception as ex:
+            self._report_preview_error("open preview", ex)
 
     def hide_preview_clicked(self, sender, e):
         """Collapse the interactive room preview back to 100% DataGrid."""
@@ -542,11 +717,20 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._drag_state = None
         self._pan_state = None
         self._preview_open = False
-        self.room_preview_panel.Visibility = Visibility.Collapsed
-        self.preview_splitter.Visibility = Visibility.Collapsed
-        self.row_preview_panel.MinHeight = 0.0
-        self.row_preview_panel.Height = GridLength(0.0)
-        self.row_room_grid.Height = GridLength(1.0, GridUnitType.Star)
+        panel = getattr(self, 'room_preview_panel', None) or self.FindName('room_preview_panel')
+        if panel is not None:
+            panel.Visibility = Visibility.Collapsed
+        splitter = getattr(self, 'preview_splitter', None) or self.FindName('preview_splitter')
+        if splitter is not None:
+            splitter.Visibility = Visibility.Collapsed
+        row_grid, row_split, row_prev = self._get_preview_rows()
+        if row_prev is not None:
+            row_prev.MinHeight = 0.0
+            row_prev.Height = GridLength(0.0)
+        if row_split is not None:
+            row_split.Height = GridLength(0.0)
+        if row_grid is not None:
+            row_grid.Height = GridLength(1.0, GridUnitType.Star)
 
     def _set_section_draw_mode(self, active):
         self._section_draw_mode = bool(active)
@@ -689,14 +873,22 @@ class CreateRoomPlanWindow(T3WPFWindow):
         canvas = getattr(self, 'room_preview_canvas', None)
         if canvas is None or not self._preview_open or self._preview_room is None:
             return
+        cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
+        ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
+        if cw <= 10.0 or ch <= 10.0:
+            self._schedule_preview_redraw()
+            return
+        try:
+            self._render_room_preview_shapes(canvas, cw, ch)
+        except Exception as ex:
+            self._report_preview_error("render canvas", ex)
+
+    def _render_room_preview_shapes(self, canvas, cw, ch):
         canvas.Children.Clear()
         cfg, geom = self._ensure_preview_config(self._preview_room)
         vp = self._preview_viewport
-        cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
-        ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
-        if cw > 20.0 and ch > 20.0:
-            vp.canvas_w = cw
-            vp.canvas_h = ch
+        vp.canvas_w = cw
+        vp.canvas_h = ch
 
         # Layer 1: Architectural background (room polygon, walls, columns, doors, windows)
         room_fill = self._brush(0xF1, 0xF5, 0xF9, 170)
@@ -964,10 +1156,19 @@ class CreateRoomPlanWindow(T3WPFWindow):
     # ── Canvas mouse handlers ─────────────────────────
     def preview_size_changed(self, sender, e):
         if self._preview_open and self._preview_room is not None:
-            cfg = self._preview_configs.get(self._preview_room.RoomId)
-            if cfg is not None:
+            try:
+                canvas = getattr(self, 'room_preview_canvas', None)
+                cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
+                ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
+                if cw <= 10.0 or ch <= 10.0:
+                    return
+                cfg = self._preview_configs.get(self._preview_room.RoomId)
+                if cfg is None:
+                    cfg, _geom = self._ensure_preview_config(self._preview_room)
                 self._fit_preview_viewport(cfg)
                 self._redraw_room_preview()
+            except Exception as ex:
+                self._report_preview_error("resize", ex)
 
     def preview_any_mouse_down(self, sender, e):
         if e.ChangedButton == MouseButton.Middle:

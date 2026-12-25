@@ -152,8 +152,11 @@
                                                     Style="{StaticResource T3.Button.Ghost}" Margin="0,0,8,0"
                                                     Click="select_all_clicked"/>
                                             <Button x:Name="btn_select_none" Content="Select None"
-                                                    Style="{StaticResource T3.Button.Ghost}" Margin="0,0,12,0"
+                                                    Style="{StaticResource T3.Button.Ghost}" Margin="0,0,8,0"
                                                     Click="select_none_clicked"/>
+                                            <Button x:Name="btn_toggle_preview" Content="Preview"
+                                                    Style="{StaticResource T3.Button.Ghost}" Margin="0,0,12,0"
+                                                    ToolTip="Show or hide interactive 2D room preview"/>
                                             <Border Width="1" Height="14" Background="{StaticResource T3.Border}"
                                                     Margin="0,0,12,0" VerticalAlignment="Center"/>
                                         </StackPanel>
@@ -167,8 +170,8 @@
                                 <Grid x:Name="rooms_split_grid" Grid.Row="1">
                                     <Grid.RowDefinitions>
                                         <RowDefinition x:Name="row_room_grid" Height="*" MinHeight="110"/>
-                                        <RowDefinition x:Name="row_preview_splitter" Height="Auto"/>
-                                        <RowDefinition x:Name="row_preview_panel" Height="0"/>
+                                        <RowDefinition x:Name="row_preview_splitter" Height="0"/>
+                                        <RowDefinition x:Name="row_room_preview" Height="0"/>
                                     </Grid.RowDefinitions>
 
                                     <Grid Grid.Row="0">
@@ -177,9 +180,7 @@
                                                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                                                   SelectionMode="Extended" IsReadOnly="False"
                                                   HorizontalScrollBarVisibility="Disabled"
-                                                  EnableRowVirtualization="True"
-                                                  SelectionChanged="room_selection_changed"
-                                                  PreviewMouseLeftButtonDown="room_row_clicked">
+                                                  EnableRowVirtualization="True">
                                             <DataGrid.Columns>
                                                 <DataGridTemplateColumn Width="36"
                                                                         HeaderStyle="{StaticResource T3.DataGridColumnHeader.Check}"
@@ -236,7 +237,7 @@
                                     </Grid>
 
                                     <GridSplitter x:Name="preview_splitter" Grid.Row="1"
-                                                  Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                                  Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                                   Background="{StaticResource T3.Border}"
                                                   Visibility="Collapsed"
                                                   ResizeBehavior="PreviousAndNext" ResizeDirection="Rows"
@@ -337,8 +338,7 @@
                                                         MouseMove="preview_mouse_move"
                                                         MouseWheel="preview_mouse_wheel"
                                                         MouseDown="preview_any_mouse_down"
-                                                        MouseUp="preview_any_mouse_up"
-                                                        SizeChanged="preview_size_changed"/>
+                                                        MouseUp="preview_any_mouse_up"/>
                                                 <Border HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                                         Margin="8,0,0,6" Padding="6,2"
                                                         CornerRadius="{StaticResource T3.R.Pill}"

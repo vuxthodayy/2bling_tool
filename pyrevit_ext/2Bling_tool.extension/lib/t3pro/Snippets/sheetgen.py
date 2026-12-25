@@ -312,24 +312,37 @@ def extract_room_plan_geometry(doc, room, offset_ft, cache=None):
         'windows': [],
         'columns': [],
     }
+    warnings = []
     if doc is None or room is None:
         return empty
     try:
         bbox = room.get_BoundingBox(None)
-    except Exception:
+    except Exception as ex:
+        warnings.append("get_BoundingBox: {}".format(ex))
         bbox = None
     if bbox is None:
+        empty['warnings'] = warnings
         return empty
 
     rx0, ry0, rz0 = float(bbox.Min.X), float(bbox.Min.Y), float(bbox.Min.Z)
     rx1, ry1, rz1 = float(bbox.Max.X), float(bbox.Max.Y), float(bbox.Max.Z)
+    if not all(math.isfinite(v) for v in (rx0, ry0, rz0, rx1, ry1, rz1)):
+        warnings.append("Non-finite room bounding box")
+        empty['warnings'] = warnings
+        return empty
+    if rx1 < rx0:
+        rx0, rx1 = rx1, rx0
+    if ry1 < ry0:
+        ry0, ry1 = ry1, ry0
+    if rz1 <= rz0:
+        rz1 = rz0 + DEFAULT_ELEV_HEIGHT_FT
     marker_center = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5)
     try:
         loc = room.Location
         if loc is not None and hasattr(loc, 'Point') and loc.Point is not None:
             marker_center = (float(loc.Point.X), float(loc.Point.Y))
-    except Exception:
-        pass
+    except Exception as ex:
+        warnings.append("room.Location: {}".format(ex))
 
     room_loops = []
     try:
@@ -345,15 +358,24 @@ def extract_room_plan_geometry(doc, room, offset_ft, cache=None):
                     continue
             if len(pts) >= 3:
                 room_loops.append(pts)
-    except Exception:
-        pass
+    except Exception as ex:
+        warnings.append("GetBoundarySegments: {}".format(ex))
 
     off = max(float(offset_ft), 0.0)
+    ox0, ox1 = rx0 - off, rx1 + off
+    oy0, oy1 = ry0 - off, ry1 + off
+    oz0, oz1 = rz0 - 1.0, rz1 + 1.0
+    if ox1 <= ox0:
+        ox1 = ox0 + 1.0
+    if oy1 <= oy0:
+        oy1 = oy0 + 1.0
+    if oz1 <= oz0:
+        oz1 = oz0 + DEFAULT_ELEV_HEIGHT_FT
     walls, doors, windows, columns = [], [], [], []
     try:
         outline = DB.Outline(
-            DB.XYZ(rx0 - off, ry0 - off, rz0 - 1.0),
-            DB.XYZ(rx1 + off, ry1 + off, rz1 + 1.0),
+            DB.XYZ(ox0, oy0, oz0),
+            DB.XYZ(ox1, oy1, oz1),
         )
         bb_filter = DB.BoundingBoxIntersectsFilter(outline)
 
@@ -478,8 +500,8 @@ def extract_room_plan_geometry(doc, room, offset_ft, cache=None):
                         continue
             except Exception:
                 continue
-    except Exception:
-        pass
+    except Exception as ex:
+        warnings.append("BoundingBoxIntersectsFilter: {}".format(ex))
 
     data = {
         'room_id': rid,
@@ -491,6 +513,7 @@ def extract_room_plan_geometry(doc, room, offset_ft, cache=None):
         'doors': doors,
         'windows': windows,
         'columns': columns,
+        'warnings': warnings,
     }
     if cache is not None:
         cache[rid] = data

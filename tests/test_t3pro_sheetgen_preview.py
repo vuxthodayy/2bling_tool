@@ -505,7 +505,8 @@ class TestSheetGenPreview(unittest.TestCase):
             if el.attrib.get(x_ns + "Name") or el.attrib.get("Name")
         }
         required_new = {
-            "rooms_split_grid", "row_room_grid", "row_preview_splitter", "row_preview_panel",
+            "btn_toggle_preview",
+            "rooms_split_grid", "row_room_grid", "row_preview_splitter", "row_room_preview",
             "preview_splitter", "room_preview_panel", "lbl_preview_room", "lbl_preview_hint",
             "btn_add_elevation", "btn_add_section", "btn_reset_preview", "btn_hide_preview",
             "room_preview_canvas", "cmb_section_template",
@@ -525,6 +526,150 @@ class TestSheetGenPreview(unittest.TestCase):
         self.assertIn("isinstance(focused, TextBox)", dialog_src)
         self.assertIn("Key.Back", dialog_src)
         self.assertIn("Key.Delete", dialog_src)
+
+    def test_10_preview_panel_in_rooms_tab_python_wiring_and_no_silent_except(self):
+        tree = ET.parse(XAML_PATH)
+        root = tree.getroot()
+        x_ns = "{http://schemas.microsoft.com/winfx/2006/xaml}"
+        p_ns = "{http://schemas.microsoft.com/winfx/2006/xaml/presentation}"
+
+        def _name(el):
+            return el.attrib.get(x_ns + "Name") or el.attrib.get("Name")
+
+        # Locate Rooms TabItem and verify rooms_split_grid layout
+        rooms_tab = None
+        for el in root.iter(p_ns + "TabItem"):
+            if el.attrib.get("Header") == "Rooms":
+                rooms_tab = el
+                break
+        self.assertIsNotNone(rooms_tab, "Rooms TabItem missing")
+
+        split_grid = next((el for el in rooms_tab.iter() if _name(el) == "rooms_split_grid"), None)
+        self.assertIsNotNone(split_grid, "rooms_split_grid missing in Rooms tab")
+
+        row_defs = list(split_grid.find(p_ns + "Grid.RowDefinitions"))
+        self.assertEqual(
+            [_name(r) for r in row_defs],
+            ["row_room_grid", "row_preview_splitter", "row_room_preview"],
+        )
+
+        # Direct child row assignments must be 0 (grid), 1 (splitter), 2 (preview)
+        direct_rows = {}
+        for child in split_grid:
+            if child.tag.endswith("RowDefinitions"):
+                continue
+            row_idx = child.attrib.get("Grid.Row", "0")
+            self.assertNotIn("Grid.RowSpan", child.attrib)
+            for desc in child.iter():
+                nm = _name(desc)
+                if nm in ("room_datagrid", "preview_splitter", "room_preview_panel", "room_preview_canvas"):
+                    direct_rows[nm] = row_idx
+        self.assertEqual(direct_rows.get("room_datagrid"), "0")
+        self.assertEqual(direct_rows.get("preview_splitter"), "1")
+        self.assertEqual(direct_rows.get("room_preview_panel"), "2")
+        self.assertEqual(direct_rows.get("room_preview_canvas"), "2")
+
+        # Toolbar has btn_toggle_preview
+        self.assertTrue(any(_name(el) == "btn_toggle_preview" for el in rooms_tab.iter()))
+
+        # 4 Template ComboBoxes have no hardcoded SelectedIndex/Text in XAML
+        for cb_name in ("cmb_plan_template", "cmb_rcp_template", "cmb_elev_template", "cmb_section_template"):
+            cb = next((el for el in root.iter() if _name(el) == cb_name), None)
+            self.assertIsNotNone(cb, "Missing " + cb_name)
+            self.assertNotIn("SelectedIndex", cb.attrib)
+            self.assertNotIn("Text", cb.attrib)
+
+        # Dialog imports WPF layout & dispatcher types and wires events with +=
+        dialog_src = _read(DIALOG_PATH)
+        for sym in ("GridLength", "GridUnitType", "Visibility", "DispatcherPriority", "Action"):
+            self.assertRegex(dialog_src, r"\b" + sym + r"\b")
+        for evt in ("ctrl.SelectionChanged += handler",
+                    "ctrl.PreviewMouseLeftButtonDown += handler",
+                    "ctrl.SizeChanged += handler",
+                    "ctrl.Click += handler"):
+            self.assertIn(evt, dialog_src)
+
+        # All 4 templates cleared and default to "<None>" (SelectedIndex = 0)
+        tpl_fn = self._extract_method(dialog_src, "_load_view_templates")
+        self.assertIn("combo.Items.Clear()", tpl_fn)
+        self.assertIn('combo.Items.Add("<None>")', tpl_fn)
+        self.assertIn("combo.SelectedIndex = 0", tpl_fn)
+
+        # Expand panel BEFORE extracting geometry, with 0.9* / 6 / 1.3* (MinHeight 260)
+        open_fn = self._extract_method(dialog_src, "_open_preview_for_room")
+        self.assertLess(open_fn.index("_expand_preview_panel()"), open_fn.index("_ensure_preview_config("))
+        expand_fn = self._extract_method(dialog_src, "_expand_preview_panel")
+        self.assertIn("GridLength(0.9, GridUnitType.Star)", expand_fn)
+        self.assertIn("GridLength(6.0)", expand_fn)
+        self.assertIn("GridLength(1.3, GridUnitType.Star)", expand_fn)
+        self.assertIn("MinHeight = 260.0", expand_fn)
+
+        # Every trigger calls _open_preview_for_room; NO silent except: pass in preview methods
+        for fn_name in ("room_selection_changed", "room_row_checkbox_clicked",
+                        "room_row_clicked", "toggle_preview_clicked"):
+            body = self._extract_method(dialog_src, fn_name)
+            self.assertIn("_open_preview_for_room(", body, fn_name + " must open preview")
+
+        for fn_name in ("_expand_preview_panel", "_open_preview_for_room", "_redraw_room_preview",
+                        "_render_room_preview_shapes", "_deferred_preview_redraw",
+                        "_ensure_preview_config", "preview_size_changed",
+                        "room_row_clicked", "room_row_checkbox_clicked", "toggle_preview_clicked"):
+            body = self._extract_method(dialog_src, fn_name)
+            self.assertIsNone(
+                re.search(r"except\b[^\n]*:\s*\n\s*pass\b", body),
+                "Silent except: pass found in " + fn_name,
+            )
+
+    def test_11_extract_room_plan_geometry_handles_flat_z_and_boundary_error(self):
+        captured = {}
+
+        class _Outline(object):
+            def __init__(self, mn, mx):
+                if mx.X <= mn.X or mx.Y <= mn.Y or mx.Z <= mn.Z:
+                    raise ValueError("Invalid Outline bounds")
+                captured["min"] = mn
+                captured["max"] = mx
+
+        class _EmptyCollector(_FakeCollector):
+            def ToElements(self):
+                return []
+
+        fake_db = types.SimpleNamespace(
+            XYZ=_XYZ,
+            Outline=_Outline,
+            BoundingBoxIntersectsFilter=lambda o: o,
+            SpatialElementBoundaryOptions=lambda: object(),
+            FilteredElementCollector=_EmptyCollector,
+            BuiltInCategory=types.SimpleNamespace(
+                OST_Walls="W", OST_Doors="D", OST_Windows="Win",
+                OST_Columns="C", OST_StructuralColumns="SC",
+            ),
+        )
+        sg._API["DB"] = fake_db
+
+        def _boom_boundaries(_opts):
+            raise RuntimeError("boundary failed")
+
+        room = types.SimpleNamespace(
+            Id=100,
+            Location=types.SimpleNamespace(Point=_XYZ(5.0, 5.0, 0.0)),
+            get_BoundingBox=lambda _v: _BBox(_XYZ(0.0, 0.0, 4.0), _XYZ(10.0, 8.0, 4.0)),
+            GetBoundarySegments=_boom_boundaries,
+        )
+        geom = sg.extract_room_plan_geometry(object(), room, 0.0)
+        self.assertEqual(geom["room_bbox"], (0.0, 0.0, 10.0, 8.0))
+        self.assertGreater(geom["room_z"][1], geom["room_z"][0])
+        self.assertGreater(captured["max"].Z, captured["min"].Z)
+        self.assertTrue(any("GetBoundarySegments" in w for w in geom["warnings"]))
+
+    @staticmethod
+    def _extract_method(src, name):
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                lines = src.splitlines()
+                return "\n".join(lines[node.lineno - 1:node.end_lineno])
+        raise AssertionError("Method not found: " + name)
 
 
 if __name__ == "__main__":
