@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Static & structural verification for cloned Layout & Sheets tools:
-SheetGen, CropSync, DatumSync, PDF Import.
+SheetGen, CropSync, DatumSync, PDF Import, ManaSheets, ManaViews.
 """
 
 import ast
@@ -44,15 +44,44 @@ TOOLS = [
     ("CropSync", "CropSync.pushbutton", "GUI/CropSyncDialog.py", "GUI/Tools/CropSync.xaml"),
     ("DatumSync", "DatumSync.pushbutton", "GUI/DatumSyncDialog.py", "GUI/Tools/DatumSync.xaml"),
     ("PDF Import", "PDF Import.pushbutton", "GUI/PDFImportDialog.py", "GUI/Tools/PDFImport.xaml"),
+    ("ManaSheets", "ManaSheets.pushbutton", "GUI/ManaSheetsDialog.py", "GUI/Tools/ManaSheets.xaml"),
+    ("ManaViews", "ManaViews.pushbutton", "GUI/ManaViewsDialog.py", "GUI/Tools/ManaViews.xaml"),
+]
+
+EXTRA_XAMLS = [
+    ("AdvancedViewManager", "GUI/Tools/AdvancedViewManager.xaml"),
+    ("AdvancedViewManagerBatchRename", "GUI/Tools/AdvancedViewManagerBatchRename.xaml"),
 ]
 
 SHARED_PY = [
     "GUI/ProgressPauseMixin.py",
+    "GUI/AdvancedViewManagerDialog.py",
+    "GUI/DataGridColumnFilter.py",
+    "GUI/GridPendingEdits.py",
+    "GUI/bulk_tick.py",
+    "GUI/ErrorGuard.py",
+    "GUI/t3_code_ui.py",
     "Snippets/sheetgen.py",
     "Snippets/crop_sync.py",
     "Snippets/datum_sync.py",
     "Snippets/_host.py",
     "Snippets/_units.py",
+    "core/advanced_view_manager.py",
+    "core/mana_sheets.py",
+    "core/mana_views.py",
+    "core/view_template.py",
+    "Services/__init__.py",
+    "Services/SheetManager/__init__.py",
+    "Services/SheetManager/custom_parameters_dialog.py",
+    "Services/SheetManager/custom_parameters_service.py",
+    "Services/SheetManager/excel_service.py",
+    "Services/SheetManager/place_views_dialog.py",
+    "Services/SheetManager/place_views_service.py",
+    "Services/SheetManager/viewsheet_sets_dialog.py",
+    "Services/SheetManager/viewsheet_sets_service.py",
+    "Services/SheetManager/sheet_core/__init__.py",
+    "Services/SheetManager/sheet_core/data_models.py",
+    "Services/SheetManager/sheet_core/revit_service.py",
 ]
 
 
@@ -104,6 +133,20 @@ class TestT3ProClonedTools(unittest.TestCase):
             missing_names = sorted(a for a in used_attrs if a.startswith(CTRL_PREFIXES) and a not in xnames)
             self.assertEqual(missing_names, [], "{} missing x:Name controls: {}".format(name, missing_names))
 
+        for name, xaml_rel in EXTRA_XAMLS:
+            xaml_path = os.path.join(T3PRO_DIR, xaml_rel.replace("/", os.sep))
+            with open(xaml_path, "r", encoding="utf-8") as f:
+                xml_text = f.read()
+            ET.fromstring(xml_text)
+            self.assertIn('x:Name="logo_image"', xml_text, name + " missing logo_image")
+            self.assertIn("2Bling tool", xml_text, name + " missing 2Bling branding")
+            self.assertNotIn("© Copyright by T3Lab", xml_text, name + " still has T3Lab copyright")
+            self.assertIn('x:Key="T3.Copyright.Fg"   Color="#094471"', xml_text, name + " copyright color mismatch")
+            keys = set(re.findall(r'x:Key="([^"]+)"', xml_text))
+            refs = set(re.findall(r'\{(?:StaticResource|DynamicResource)\s+([^}\s,]+)\}', xml_text))
+            missing_res = sorted(r for r in refs if r not in keys)
+            self.assertEqual(missing_res, [], "{} missing XAML resources: {}".format(name, missing_res))
+
     def test_04_zero_bare_imports_and_zero_integer_value(self):
         bare_hits = []
         intval_hits = []
@@ -144,6 +187,30 @@ class TestT3ProClonedTools(unittest.TestCase):
         from t3pro.Snippets import _compat
         ns = _compat.clr_namespace("LayoutTest")
         self.assertTrue(ns.startswith("T3Pro.LayoutTest_"), "Unexpected clr_namespace: " + ns)
+
+    def test_06_panel_layout_stylesheet_and_pure_local(self):
+        with open(os.path.join(PANEL_DIR, "bundle.yaml"), "r", encoding="utf-8") as f:
+            bundle_text = f.read()
+        for tool_name, _, _, _ in TOOLS:
+            self.assertIn("- " + tool_name, bundle_text, "Panel bundle.yaml missing " + tool_name)
+
+        from t3pro.GUI import t3_code_ui
+        sheet = t3_code_ui.stylesheet_text()
+        ET.fromstring(sheet)
+        self.assertIn('x:Key="T3.Button.Primary"', sheet)
+        self.assertIn('x:Key="T3.TextMuted"', sheet)
+
+        forbidden = ("T3LabAssistant", "MCPControl", "ai_bridge")
+        for rel in (
+            "GUI/ManaSheetsDialog.py",
+            "GUI/ManaViewsDialog.py",
+            "GUI/Tools/ManaSheets.xaml",
+            "GUI/Tools/ManaViews.xaml",
+        ):
+            with open(os.path.join(T3PRO_DIR, rel.replace("/", os.sep)), "r", encoding="utf-8") as f:
+                txt = f.read()
+            for token in forbidden:
+                self.assertNotIn(token, txt, "{} should be pure local (found {})".format(rel, token))
 
 
 if __name__ == "__main__":

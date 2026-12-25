@@ -22,28 +22,15 @@ from Autodesk.Revit.DB import (
 # REVIT VERSION COMPATIBILITY (2024-2027)
 # =====================================================
 
+from t3pro.Snippets._compat import eid_value, make_eid
+
 def _eid_int(eid):
-    """Get integer value from ElementId - compatible with Revit 2024-2027.
-    Revit 2024-2025: ElementId.IntegerValue (int)
-    Revit 2026+: ElementId.Value (long, IntegerValue removed)
-    """
-    try:
-        return eid.Value
-    except AttributeError:
-        return eid.IntegerValue
+    """Get integer value from ElementId - compatible with Revit 2024-2027."""
+    return eid_value(eid)
 
 def _make_eid(int_val):
-    """Create ElementId from integer - compatible with Revit 2024-2027.
-    Revit 2024-2025: ElementId(int)
-    Revit 2026+: ElementId(long)
-    """
-    try:
-        return ElementId(int(int_val))
-    except:
-        try:
-            return ElementId(Int64(int(int_val)))
-        except:
-            return ElementId(int_val)
+    """Create ElementId from integer - compatible with Revit 2024-2027."""
+    return make_eid(int_val)
 
 
 def build_viewport_map(doc):

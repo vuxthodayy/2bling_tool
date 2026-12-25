@@ -1053,7 +1053,7 @@ class AdvancedViewManagerWindow(T3WPFWindow):
             main_grid.Children.Add(btn_panel)
             
             copyright_block = TextBlock()
-            copyright_block.Text = u"© Copyright by T3Lab"
+            copyright_block.Text = u"2Bling tool · Based on T3Lab (GPLv3)"
             copyright_block.FontSize = 11
             copyright_block.Foreground = self.FindResource("T3.Copyright")
             copyright_block.HorizontalAlignment = System.Windows.HorizontalAlignment.Left

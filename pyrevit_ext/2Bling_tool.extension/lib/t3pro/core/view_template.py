@@ -6,13 +6,11 @@ Handles Revit API operations for View Templates.
 
 from pyrevit import DB
 
+from t3pro.Snippets._compat import eid_value
+
 def _eid_int(element_id):
-    """Get integer value from ElementId - compatible across Revit 2024/2025/2026.
-    Revit 2025+ uses .Value (Int64), older versions use .IntegerValue."""
-    try:
-        return element_id.Value  # Revit 2025+
-    except AttributeError:
-        return element_id.IntegerValue  # Revit 2024
+    """Get integer value from ElementId - compatible across Revit versions."""
+    return eid_value(element_id)
 
 def _eid_invalid_value():
     """Get the invalid ElementId integer value across versions."""

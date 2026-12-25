@@ -33,12 +33,8 @@ from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet, Transaction
 
 from t3pro.Snippets._compat import eid_value
 
-# Add Services/SheetManager directory to sys.path so we can import modules
+# Add Services/SheetManager directory
 GUI_DIR = os.path.dirname(__file__)
-EXT_DIR = os.path.dirname(os.path.dirname(GUI_DIR))
-SERVICES_DIR = os.path.join(EXT_DIR, 'lib', 'Services', 'SheetManager')
-if SERVICES_DIR not in sys.path:
-    sys.path.append(SERVICES_DIR)
 
 # Import Sheet Manager services
 try:
