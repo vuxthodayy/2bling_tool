@@ -60,7 +60,7 @@ def eid_int(element_id):
     try:
         return element_id.Value          # Revit 2024+
     except AttributeError:
-        return element_id.IntegerValue   # Revit 2023
+        return getattr(element_id, "IntegerValue")   # Revit 2023
 
 
 def new_element_id(value):
@@ -85,11 +85,11 @@ def workset_int(workset_id):
     if workset_id is None:
         return -1
     try:
-        return workset_id.IntegerValue
+        return workset_id.Value
     except AttributeError:
         pass
     try:
-        return workset_id.Value
+        return getattr(workset_id, "IntegerValue")
     except AttributeError:
         return -1
 

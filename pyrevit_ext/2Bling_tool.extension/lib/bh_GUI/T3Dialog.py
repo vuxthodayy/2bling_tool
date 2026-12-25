@@ -186,7 +186,7 @@ class T3Dialog(_WPFWindow):
 def _task_dialog(message, title, details, buttons=1):
     """Revit's native TaskDialog. Returns True on OK/Yes, False otherwise."""
     from Autodesk.Revit.UI import TaskDialog, TaskDialogCommonButtons, TaskDialogResult
-    dialog = TaskDialog(title or "T3Lab")
+    dialog = TaskDialog(title or "2Bling")
     dialog.MainInstruction = message or ""
     if details:
         dialog.MainContent = details

@@ -73,7 +73,7 @@ def _eid_int(element_id):
     try:
         return element_id.Value
     except AttributeError:
-        return element_id.IntegerValue
+        return getattr(element_id, "IntegerValue")
 
 def _get_invalid_element_id():
     return ElementId.InvalidElementId

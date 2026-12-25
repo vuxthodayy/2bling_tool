@@ -31,21 +31,21 @@ from Autodesk.Revit.DB import (FilteredElementCollector, View, ViewType, Viewpor
                                  XYZ, BoundingBoxUV, Transaction, TransactionStatus, ViewSheet)
 from t3pro.Snippets._compat import eid_value
 
-# ─── T3Lab Brand Colors ───────────────────────────────────────────────────────
+# ─── 2Bling Theme Colors ──────────────────────────────────────────────────────
 def _brush(hex_color):
     return BrushConverter().ConvertFromString(hex_color)
 
-# T3 v2 tokens (GUI/t3_code_ui.TOKENS); names kept from the old palette.
-GOLD      = _brush("#FFFFFF")    # bars: Surface
-CREAM     = _brush("#FAFAFA")    # Canvas
-BORDER    = _brush("#14000000")
-DARK      = _brush("#0A0A0A")    # Text
+# 2BlingTheme.xaml tokens; names kept from the old palette.
+GOLD      = _brush("#F4F4F6")    # bars: SurfaceSunken
+CREAM     = _brush("#FFFFFF")    # Surface
+BORDER    = _brush("#DCDCE0")
+DARK      = _brush("#18181B")    # Ink
 WHITE     = _brush("#FFFFFF")
-LIGHT_ROW = _brush("#F5F5F5")
-BLUE_SEL  = _brush("#0B9DB8")
-GREEN     = _brush("#24722F")
-RED_      = _brush("#D93A2B")
-GRAY      = _brush("#5F5F69")
+LIGHT_ROW = _brush("#F4F4F6")
+BLUE_SEL  = _brush("#E8EEF7")
+GREEN     = _brush("#157038")
+RED_      = _brush("#D23B3B")
+GRAY      = _brush("#71717A")
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────

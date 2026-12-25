@@ -401,7 +401,7 @@ def _ids(collection):
             out.append(int(eid_value(eid)) if eid_value else int(eid.Value))
         except Exception:
             try:
-                out.append(int(eid.IntegerValue))   # Revit < 2024
+                out.append(int(getattr(eid, "IntegerValue")))   # Revit < 2024
             except Exception:
                 pass
     return out

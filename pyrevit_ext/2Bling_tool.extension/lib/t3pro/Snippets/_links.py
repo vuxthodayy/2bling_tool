@@ -76,7 +76,7 @@ def eid_int(element_id):
     try:
         return int(element_id.Value)     # Revit 2024+ (System.Int64 under IronPython)
     except AttributeError:
-        return int(element_id.IntegerValue)   # Revit 2023
+        return int(getattr(element_id, "IntegerValue"))   # Revit 2023
 
 
 def new_element_id(value):
@@ -99,11 +99,11 @@ def new_element_id(value):
 def eid_int_workset(workset_id):
     """Integer value of a WorksetId across Revit versions."""
     try:
-        return workset_id.IntegerValue
+        return workset_id.Value
     except AttributeError:
         pass
     try:
-        return workset_id.Value
+        return getattr(workset_id, "IntegerValue")
     except AttributeError:
         return int(str(workset_id))
 

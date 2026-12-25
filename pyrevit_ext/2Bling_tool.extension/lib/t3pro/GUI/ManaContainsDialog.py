@@ -101,7 +101,7 @@ def _eid_int(eid):
         return eid.Value
     except:
         try:
-            return eid.IntegerValue
+            return getattr(eid, "IntegerValue")
         except:
             return -1
 

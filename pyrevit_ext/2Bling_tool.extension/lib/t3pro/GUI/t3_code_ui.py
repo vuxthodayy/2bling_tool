@@ -21,32 +21,29 @@ _NS = (u'xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
        u'xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"')
 _CACHE = {}
 
-# v2 hexes for code that only needs a colour (and as the fallback).
+# 2BlingTheme.xaml hexes for code that only needs a colour (and as the fallback).
 TOKENS = {
-    'T3.Canvas': '#FAFAFA', 'T3.Surface': '#FFFFFF', 'T3.SurfaceSunken': '#F5F5F5',
-    'T3.Hover': '#EDEDED', 'T3.Ink': '#0A0A0A', 'T3.Text': '#0A0A0A',
-    'T3.TextSecondary': '#52525B', 'T3.TextMuted': '#5F5F69', 'T3.TextDisabled': '#A1A1AA',
-    'T3.Border': '#14000000', 'T3.BorderStrong': '#29000000', 'T3.Accent': '#0B9DB8',
-    'T3.Success.Text': '#24722F', 'T3.Warning.Text': '#816A03', 'T3.Danger.Text': '#D93A2B',
-    'T3.Accent.Fill': '#E9F6F9', 'T3.Success.Fill': '#E6F3E8', 'T3.Warning.Fill': '#F6F2E0',
-    'T3.Danger.Fill': '#FAE7E6',
+    'T3.Canvas': '#E4E4E7', 'T3.Surface': '#FFFFFF', 'T3.SurfaceSunken': '#F4F4F6',
+    'T3.Hover': '#EDEDED', 'T3.Ink': '#18181B', 'T3.Text': '#27272A',
+    'T3.TextSecondary': '#52525B', 'T3.TextMuted': '#71717A', 'T3.TextDisabled': '#9A9AA2',
+    'T3.Border': '#DCDCE0', 'T3.BorderStrong': '#A1A1AA', 'T3.Accent': '#0B9DB8',
+    'T3.RowSelected.Bg': '#E8EEF7', 'T3.RowSelected.Fg': '#111827',
+    'T3.Success.Text': '#157038', 'T3.Warning.Text': '#8A6308', 'T3.Danger.Text': '#D23B3B',
+    'T3.Accent.Fill': '#E9F6F9', 'T3.Success.Fill': '#EAF8F0', 'T3.Warning.Fill': '#FFF6E6',
+    'T3.Danger.Fill': '#FDECEC',
 }
 
 
 def stylesheet_text():
-    """The inlined T3 block as a standalone ResourceDictionary (XAML text)."""
+    """The shared 2BlingTheme.xaml ResourceDictionary (XAML text)."""
     if 'text' not in _CACHE:
-        body = u''
-        for name in sorted(os.listdir(_TOOLS)):
-            if not name.endswith('.xaml'):
-                continue
-            with io.open(os.path.join(_TOOLS, name), encoding='utf-8') as fh:
-                src = fh.read()
-            a, b = src.find(_BEGIN), src.find(_END)
-            if a >= 0 and b > a:
-                body = src[a:b]
-                break
-        _CACHE['text'] = u'<ResourceDictionary %s>%s</ResourceDictionary>' % (_NS, body)
+        try:
+            from t3pro.GUI import WPF_Base
+            theme_path = WPF_Base.get_theme_path()
+        except Exception:
+            theme_path = os.path.join(_HERE, 'Themes', '2BlingTheme.xaml')
+        with io.open(theme_path, encoding='utf-8-sig') as fh:
+            _CACHE['text'] = fh.read().lstrip(u'\ufeff \t\r\n')
     return _CACHE['text']
 
 
@@ -54,16 +51,22 @@ def _dictionary():
     if 'rd' not in _CACHE:
         rd = None
         try:
-            from System.Windows.Markup import XamlReader
-            rd = XamlReader.Parse(stylesheet_text())
+            from t3pro.GUI import WPF_Base
+            rd = WPF_Base.load_theme_dictionary()
         except Exception:
+            rd = None
+        if rd is None:
             try:
-                from System.IO import MemoryStream
-                from System.Text import Encoding
                 from System.Windows.Markup import XamlReader
-                rd = XamlReader.Load(MemoryStream(Encoding.UTF8.GetBytes(stylesheet_text())))
+                rd = XamlReader.Parse(stylesheet_text())
             except Exception:
-                rd = None
+                try:
+                    from System.IO import MemoryStream
+                    from System.Text import Encoding
+                    from System.Windows.Markup import XamlReader
+                    rd = XamlReader.Load(MemoryStream(Encoding.UTF8.GetBytes(stylesheet_text())))
+                except Exception:
+                    rd = None
         _CACHE['rd'] = rd
     return _CACHE['rd']
 

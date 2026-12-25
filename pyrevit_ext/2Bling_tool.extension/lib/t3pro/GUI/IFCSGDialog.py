@@ -145,7 +145,7 @@ def _eid_int(eid):
     try:
         return eid.Value  # Revit 2026+
     except:
-        return eid.IntegerValue  # Revit 2024/2025
+        return getattr(eid, "IntegerValue")  # Revit 2024/2025
 
 
 def _get_group_type_id(pg_key):

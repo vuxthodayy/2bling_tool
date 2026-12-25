@@ -175,11 +175,15 @@ class TestT3ProClonedTools(unittest.TestCase):
             with open(xaml_path, "r", encoding="utf-8") as f:
                 xml_text = f.read()
             ET.fromstring(xml_text)
+            effective_text = (xml_text + "\n" + theme_text) if "<!-- 2BlingTheme -->" in xml_text else xml_text
             self.assertIn('x:Name="logo_image"', xml_text, name + " missing logo_image")
-            self.assertIn("2Bling tool", xml_text, name + " missing 2Bling branding")
-            self.assertNotIn("© Copyright by T3Lab", xml_text, name + " still has T3Lab copyright")
-            self.assertIn('x:Key="T3.Copyright.Fg"   Color="#094471"', xml_text, name + " copyright color mismatch")
-            keys = set(re.findall(r'x:Key="([^"]+)"', xml_text))
+            self.assertTrue(
+                ("2Bling tool" in effective_text) or ("© 2Bling" in effective_text),
+                name + " missing 2Bling branding",
+            )
+            self.assertNotIn("© Copyright by T3Lab", effective_text, name + " still has T3Lab copyright")
+            self.assertIn('x:Key="T3.Copyright.Fg"   Color="#094471"', effective_text, name + " copyright color mismatch")
+            keys = set(re.findall(r'x:Key="([^"]+)"', effective_text))
             refs = set(re.findall(r'\{(?:StaticResource|DynamicResource)\s+([^}\s,]+)\}', xml_text))
             missing_res = sorted(r for r in refs if r not in keys)
             self.assertEqual(missing_res, [], "{} missing XAML resources: {}".format(name, missing_res))

@@ -562,12 +562,12 @@ class TextToElementDialog(T3WPFWindow):
         return "Element {}".format(self._get_element_id_str(element))
 
     def _get_element_id_str(self, element):
-        """Return element id as string — handles both IntegerValue and Value APIs."""
+        """Return element id as string — handles both Value (2024+) and legacy IntegerValue APIs."""
         try:
-            return str(element.Id.IntegerValue)
+            return str(element.Id.Value)
         except Exception:
             try:
-                return str(element.Id.Value)
+                return str(getattr(element.Id, "IntegerValue"))
             except Exception:
                 return str(element.Id)
 

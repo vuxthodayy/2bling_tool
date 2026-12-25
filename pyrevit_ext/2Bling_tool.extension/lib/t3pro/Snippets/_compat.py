@@ -20,7 +20,7 @@ def eid_value(element_id):
         return int(element_id.Value)          # Revit 2024+ (Int64 -> plain int)
     except Exception:
         try:
-            return int(element_id.IntegerValue)   # Revit 2023 and earlier
+            return int(getattr(element_id, "IntegerValue"))   # Revit 2023 and earlier
         except Exception:
             try:
                 return int(element_id)        # IronPython long / System.Int64

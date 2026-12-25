@@ -641,7 +641,7 @@ def init_cpython_paths():
     # sees every ribbon click. 5751bd2 dropped it once when copying from
     # t3lab_dev -- lite_guard/manifest.json now fails the commit if it goes.
     try:
-        from tracking import track_ribbon_click
+        from t3pro.tracking import track_ribbon_click
         track_ribbon_click()
     except Exception:
         pass

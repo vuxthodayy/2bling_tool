@@ -469,6 +469,113 @@ def rounded_window_inner_radius(root):
     return max(0.0, radius - stroke / 2.0 - padding)
 
 
+DEFAULT_THEME_NAME = "2BlingTheme.xaml"
+_THEME_MARKER_RE = re.compile(r'<!--\s*2BlingTheme\s*-->')
+_THEME_REL_SOURCE_RE = re.compile(
+    r'(<ResourceDictionary\b[^>]*\bSource\s*=\s*")(?:\.\.?/|[A-Za-z0-9_.-]+/)*Themes/2BlingTheme\.xaml(")',
+    re.IGNORECASE,
+)
+
+
+def get_theme_path(theme_name=DEFAULT_THEME_NAME):
+    """Return the absolute filesystem path to the shared theme XAML file."""
+    gui_dir = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(gui_dir, "..", "t3pro", "GUI", "Themes", theme_name))
+
+
+def theme_file_uri(theme_path=None):
+    """Return an absolute file:/// URI for theme_path (safe on pyRevit CPython 3)."""
+    path = os.path.abspath(theme_path or get_theme_path())
+    try:
+        from System import Uri, UriKind
+        return Uri(path, UriKind.Absolute).AbsoluteUri
+    except Exception:
+        from pathlib import Path
+        return Path(path).as_uri()
+
+
+def load_theme_dictionary(theme_path=None):
+    """Load a theme ResourceDictionary from an absolute path using XamlReader.Load."""
+    path = os.path.abspath(theme_path or get_theme_path())
+    if not os.path.exists(path):
+        raise FileNotFoundError("Theme file not found: {}".format(path))
+    with io.open(path, 'r', encoding='utf-8-sig') as fh:
+        raw_xaml = fh.read().lstrip(u'\ufeff \t\r\n')
+
+    errors = []
+    try:
+        import System.IO
+        import System.Text
+        from System.Windows.Markup import XamlReader as _xr
+        raw_bytes = System.Text.Encoding.UTF8.GetBytes(raw_xaml)
+        ms = System.IO.MemoryStream(raw_bytes)
+        try:
+            return _xr.Load(ms)
+        finally:
+            ms.Dispose()
+    except Exception as ex:
+        errors.append("XamlReader.Load(MemoryStream): {}".format(ex))
+
+    try:
+        import System.IO
+        from System.Xml import XmlReader as _xmlr
+        from System.Windows.Markup import XamlReader as _xr
+        sr = System.IO.StringReader(raw_xaml)
+        xr = _xmlr.Create(sr)
+        try:
+            return _xr.Load(xr)
+        finally:
+            xr.Dispose()
+            sr.Dispose()
+    except Exception as ex:
+        errors.append("XamlReader.Load(XmlReader): {}".format(ex))
+
+    raise RuntimeError("Failed to load theme {}:\n  - {}".format(path, "\n  - ".join(errors)))
+
+
+def merge_theme(target, theme_path=None):
+    """Merge a theme ResourceDictionary into target.Resources.MergedDictionaries once."""
+    if target is None:
+        return None
+    path = os.path.abspath(theme_path or get_theme_path())
+    merged_set = getattr(target, '_t3_merged_themes', None)
+    if merged_set is None:
+        merged_set = set()
+        try:
+            target._t3_merged_themes = merged_set
+        except Exception:
+            pass
+    norm_path = os.path.normcase(path)
+    if norm_path in merged_set:
+        return None
+
+    res = getattr(target, 'Resources', None)
+    if res is None:
+        from System.Windows import ResourceDictionary
+        res = ResourceDictionary()
+        target.Resources = res
+
+    theme_dict = load_theme_dictionary(path)
+    res.MergedDictionaries.Add(theme_dict)
+    merged_set.add(norm_path)
+    return theme_dict
+
+
+def _resolve_theme_references(xaml_content, theme_path=None):
+    """Replace 2BlingTheme marker or relative Source with an absolute file:/// URI."""
+    if not xaml_content or '2BlingTheme' not in xaml_content:
+        return xaml_content
+    path = os.path.abspath(theme_path or get_theme_path())
+    if not os.path.exists(path):
+        return xaml_content
+    uri = theme_file_uri(path)
+    xml_uri = uri.replace('&', '&amp;').replace('"', '&quot;')
+    tag = '<ResourceDictionary Source="{}"/>'.format(xml_uri)
+    updated = _THEME_MARKER_RE.sub(tag, xaml_content)
+    updated = _THEME_REL_SOURCE_RE.sub(r'\g<1>' + xml_uri + r'\g<2>', updated)
+    return updated
+
+
 class T3WPFWindow(Window):
     """
     Universal WPF Window base class supporting both CPython 3 and IronPython.
@@ -581,8 +688,9 @@ class T3WPFWindow(Window):
             # IronPython engine: use wpf.LoadComponent if available
             try:
                 import wpf
-                if literal_string:
-                    wpf.LoadComponent(self, StringReader(xaml_content))
+                resolved_xaml = _resolve_theme_references(xaml_content)
+                if literal_string or resolved_xaml != xaml_content:
+                    wpf.LoadComponent(self, StringReader(resolved_xaml))
                 else:
                     wpf.LoadComponent(self, xaml_path)
             except Exception:
@@ -806,6 +914,7 @@ class T3WPFWindow(Window):
             xaml_content = xaml_content.lstrip(u'\ufeff \t\r\n')
         clean_xaml, event_bindings, named_elements = _sanitize_xaml_cached(
             xaml_content, getattr(self, '_sanitize_cache_key', None))
+        clean_xaml = _resolve_theme_references(clean_xaml)
         self._t3_step('sanitize')
 
         loaded_win = None
