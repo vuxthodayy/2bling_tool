@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""Static & structural verification for cloned Layout & Sheets tools:
+SheetGen, CropSync, DatumSync, PDF Import.
+"""
+
+import ast
+import compileall
+import os
+import re
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+
+REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+EXT_ROOT = os.path.join(REPO_ROOT, "pyrevit_ext", "2Bling_tool.extension")
+LIB_DIR = os.path.join(EXT_ROOT, "lib")
+T3PRO_DIR = os.path.join(LIB_DIR, "t3pro")
+PANEL_DIR = os.path.join(EXT_ROOT, "2Bling tool.tab", "Layout & Sheets.panel")
+
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+
+BARE_ROOTS = frozenset((
+    "GUI",
+    "Snippets",
+    "Services",
+    "core",
+    "config",
+    "Intelligence",
+    "tracking",
+    "Utils",
+    "_cpython_bootstrap",
+    "open_timing",
+))
+
+CTRL_PREFIXES = (
+    "btn_", "lbl_", "txt_", "cmb_", "chk_", "rb_", "dg_", "lv_",
+    "pb_", "pnl_", "grd_", "tab_", "cb_", "tb_", "lst_", "grid_",
+    "border_", "prog_", "img_", "status_", "search_",
+)
+
+TOOLS = [
+    ("SheetGen", "SheetGen.pushbutton", "GUI/SheetGenDialog.py", "GUI/Tools/SheetGen.xaml"),
+    ("CropSync", "CropSync.pushbutton", "GUI/CropSyncDialog.py", "GUI/Tools/CropSync.xaml"),
+    ("DatumSync", "DatumSync.pushbutton", "GUI/DatumSyncDialog.py", "GUI/Tools/DatumSync.xaml"),
+    ("PDF Import", "PDF Import.pushbutton", "GUI/PDFImportDialog.py", "GUI/Tools/PDFImport.xaml"),
+]
+
+SHARED_PY = [
+    "GUI/ProgressPauseMixin.py",
+    "Snippets/sheetgen.py",
+    "Snippets/crop_sync.py",
+    "Snippets/datum_sync.py",
+    "Snippets/_host.py",
+    "Snippets/_units.py",
+]
+
+
+def _all_cloned_py_paths():
+    paths = [os.path.join(PANEL_DIR, btn, "script.py") for _, btn, _, _ in TOOLS]
+    paths += [os.path.join(T3PRO_DIR, rel.replace("/", os.sep)) for _, _, rel, _ in TOOLS]
+    paths += [os.path.join(T3PRO_DIR, rel.replace("/", os.sep)) for rel in SHARED_PY]
+    return paths
+
+
+class TestT3ProClonedTools(unittest.TestCase):
+
+    def test_01_pushbuttons_and_assets_exist(self):
+        self.assertTrue(os.path.isfile(os.path.join(PANEL_DIR, "bundle.yaml")))
+        for name, btn, dialog_rel, xaml_rel in TOOLS:
+            btn_dir = os.path.join(PANEL_DIR, btn)
+            self.assertTrue(os.path.isdir(btn_dir), "Missing pushbutton dir: " + name)
+            for asset in ("script.py", "bundle.yaml", "icon.png", "icon.dark.png", "icon.svg", "icon.dark.svg"):
+                self.assertTrue(os.path.isfile(os.path.join(btn_dir, asset)), "Missing {} in {}".format(asset, name))
+            self.assertTrue(os.path.isfile(os.path.join(T3PRO_DIR, dialog_rel.replace("/", os.sep))))
+            self.assertTrue(os.path.isfile(os.path.join(T3PRO_DIR, xaml_rel.replace("/", os.sep))))
+
+    def test_02_compileall_extension(self):
+        ok = compileall.compile_dir(EXT_ROOT, quiet=1, force=False, rx=re.compile(r"__pycache__"))
+        self.assertTrue(ok, "compileall failed on 2Bling_tool.extension")
+
+    def test_03_xaml_valid_branding_and_xnames(self):
+        for name, _, dialog_rel, xaml_rel in TOOLS:
+            xaml_path = os.path.join(T3PRO_DIR, xaml_rel.replace("/", os.sep))
+            py_path = os.path.join(T3PRO_DIR, dialog_rel.replace("/", os.sep))
+            with open(xaml_path, "r", encoding="utf-8") as f:
+                xml_text = f.read()
+            ET.fromstring(xml_text)
+
+            self.assertIn('x:Name="logo_image"', xml_text, name + " missing logo_image")
+            self.assertIn("2Bling tool", xml_text, name + " missing 2Bling branding")
+            self.assertNotIn("© Copyright by T3Lab", xml_text, name + " still has T3Lab copyright")
+            self.assertIn('x:Key="T3.Copyright.Fg"   Color="#094471"', xml_text, name + " copyright color mismatch")
+
+            keys = set(re.findall(r'x:Key="([^"]+)"', xml_text))
+            refs = set(re.findall(r'\{(?:StaticResource|DynamicResource)\s+([^}\s,]+)\}', xml_text))
+            missing_res = sorted(r for r in refs if r not in keys)
+            self.assertEqual(missing_res, [], "{} missing XAML resources: {}".format(name, missing_res))
+
+            xnames = set(re.findall(r'x:Name="([^"]+)"', xml_text))
+            with open(py_path, "r", encoding="utf-8") as f:
+                py_text = f.read()
+            used_attrs = set(re.findall(r"\bself\.([a-zA-Z_][a-zA-Z0-9_]*)\b", py_text))
+            missing_names = sorted(a for a in used_attrs if a.startswith(CTRL_PREFIXES) and a not in xnames)
+            self.assertEqual(missing_names, [], "{} missing x:Name controls: {}".format(name, missing_names))
+
+    def test_04_zero_bare_imports_and_zero_integer_value(self):
+        bare_hits = []
+        intval_hits = []
+        unresolved = []
+
+        for path in _all_cloned_py_paths():
+            with open(path, "r", encoding="utf-8") as f:
+                src = f.read()
+            if ".IntegerValue" in src:
+                intval_hits.append(path)
+            tree = ast.parse(src, filename=path)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.split(".")[0] in BARE_ROOTS:
+                            bare_hits.append((path, node.lineno, alias.name))
+                        elif alias.name.startswith("t3pro."):
+                            self._assert_t3pro_exists(path, node.lineno, alias.name, unresolved)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level == 0 and node.module:
+                        if node.module.split(".")[0] in BARE_ROOTS:
+                            bare_hits.append((path, node.lineno, node.module))
+                        elif node.module.startswith("t3pro."):
+                            self._assert_t3pro_exists(path, node.lineno, node.module, unresolved)
+
+        self.assertEqual(intval_hits, [], "Found .IntegerValue in: {}".format(intval_hits))
+        self.assertEqual(bare_hits, [], "Found bare internal imports: {}".format(bare_hits))
+        self.assertEqual(unresolved, [], "Found unresolved t3pro imports: {}".format(unresolved))
+
+    def _assert_t3pro_exists(self, src_path, lineno, mod_name, unresolved):
+        rel = mod_name[len("t3pro."):].replace(".", os.sep)
+        py_file = os.path.join(T3PRO_DIR, rel + ".py")
+        pkg_init = os.path.join(T3PRO_DIR, rel, "__init__.py")
+        if not (os.path.isfile(py_file) or os.path.isfile(pkg_init)):
+            unresolved.append((src_path, lineno, mod_name))
+
+    def test_05_clr_namespace_t3pro_prefix(self):
+        from t3pro.Snippets import _compat
+        ns = _compat.clr_namespace("LayoutTest")
+        self.assertTrue(ns.startswith("T3Pro.LayoutTest_"), "Unexpected clr_namespace: " + ns)
+
+
+if __name__ == "__main__":
+    unittest.main()

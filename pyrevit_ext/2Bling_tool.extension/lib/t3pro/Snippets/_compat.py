@@ -653,7 +653,7 @@ def clr_namespace(name):
     engine and claim_lib re-imports the module when the other one was clicked;
     a fixed name then fails with "Duplicate type name within an assembly"."""
     import uuid
-    return 'T3Lab.{}_{}'.format(name, uuid.uuid4().hex[:8])
+    return 'T3Pro.{}_{}'.format(name, uuid.uuid4().hex[:8])
 
 
 def committed(transaction):
