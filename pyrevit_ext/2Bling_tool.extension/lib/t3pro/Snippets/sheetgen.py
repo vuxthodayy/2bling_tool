@@ -12,6 +12,14 @@ from __future__ import unicode_literals
 from contextlib import contextmanager
 import math
 
+from t3pro.Snippets._compat import eid_value
+from t3pro.Snippets._sheetgen_preview import (
+    RoomPreviewConfig,
+    resolve_z_bounds,
+    compute_elevation_2d_geometry,
+    compute_section_box_3d,
+)
+
 # Printable margin inside the title block (~20 mm), shared by the dialog's
 # layout preview and the real placement so they can never drift apart.
 SHEET_MARGIN_FT = 0.066
@@ -116,11 +124,12 @@ def clamp_center(cx, cy, w_paper, h_paper, usable):
     return cx, cy, fits
 
 
-def slot_centers(usable, plan_count, combined):
+def slot_centers(usable, plan_count, combined, detail_count=4):
     """Viewport slot centers inside a usable rect: (plan_centers, elev_centers)
-    as (x, y) sheet-feet tuples."""
+    as (x, y) sheet-feet tuples. Supports >4 detail views (elevations + sections)."""
     ux0, uy0, uw, uh = usable
     plans, elevs = [], []
+    n_det = max(int(detail_count), 0)
     if combined:
         px = ux0 + uw * 0.225  # middle of the left 45% plan zone
         if plan_count == 1:
@@ -128,16 +137,36 @@ def slot_centers(usable, plan_count, combined):
         elif plan_count >= 2:
             plans.append((px, uy0 + uh * 0.72))
             plans.append((px, uy0 + uh * 0.28))
-        for fx, fy in ((0.625, 0.75), (0.875, 0.75), (0.625, 0.25), (0.875, 0.25)):
-            elevs.append((ux0 + uw * fx, uy0 + uh * fy))
+        if n_det <= 4:
+            for fx, fy in ((0.625, 0.75), (0.875, 0.75), (0.625, 0.25), (0.875, 0.25)):
+                elevs.append((ux0 + uw * fx, uy0 + uh * fy))
+        else:
+            dx0 = ux0 + uw * 0.45
+            dw = uw * 0.55
+            cols = int(math.ceil(math.sqrt(n_det)))
+            rows = int(math.ceil(float(n_det) / cols))
+            for idx in range(n_det):
+                r, c = divmod(idx, cols)
+                fx = (c + 0.5) / cols
+                fy = 1.0 - (r + 0.5) / rows
+                elevs.append((dx0 + dw * fx, uy0 + uh * fy))
     else:
         if plan_count == 1:
             plans.append((ux0 + uw * 0.5, uy0 + uh * 0.5))
         elif plan_count >= 2:
             plans.append((ux0 + uw * 0.5, uy0 + uh * 0.70))
             plans.append((ux0 + uw * 0.5, uy0 + uh * 0.28))
-        for fx, fy in ((0.25, 0.75), (0.75, 0.75), (0.25, 0.25), (0.75, 0.25)):
-            elevs.append((ux0 + uw * fx, uy0 + uh * fy))
+        if n_det <= 4:
+            for fx, fy in ((0.25, 0.75), (0.75, 0.75), (0.25, 0.25), (0.75, 0.25)):
+                elevs.append((ux0 + uw * fx, uy0 + uh * fy))
+        else:
+            cols = int(math.ceil(math.sqrt(n_det)))
+            rows = int(math.ceil(float(n_det) / cols))
+            for idx in range(n_det):
+                r, c = divmod(idx, cols)
+                fx = (c + 0.5) / cols
+                fy = 1.0 - (r + 0.5) / rows
+                elevs.append((ux0 + uw * fx, uy0 + uh * fy))
     return plans, elevs
 
 
@@ -160,6 +189,10 @@ def build_sheet_number(room, suffix=""):
 
 def elevation_name(room, label):
     return "INTERIOR ELEV - {} - {} ({})".format(room.Name, label, room.Number)
+
+
+def section_name(room, index):
+    return "SECTION - {} - {} ({})".format(room.Name, index, room.Number)
 
 
 def direction_label(view):
@@ -222,12 +255,22 @@ def find_view_types(doc):
     return floor, ceiling, elevation
 
 
+def find_section_type(doc):
+    """First Section ViewFamilyType id, or None when missing."""
+    DB = api()
+    for vt in DB.FilteredElementCollector(doc).OfClass(DB.ViewFamilyType) \
+            .WhereElementIsElementType().ToElements():
+        if vt.ViewFamily == DB.ViewFamily.Section:
+            return vt.Id
+    return None
+
+
 def template_maps(doc):
-    """{'floor' | 'ceiling' | 'elevation': {template name: id}}."""
+    """{'floor' | 'ceiling' | 'elevation' | 'section': {template name: id}}."""
     DB = api()
     kinds = (('floor', DB.ViewType.FloorPlan), ('ceiling', DB.ViewType.CeilingPlan),
-             ('elevation', DB.ViewType.Elevation))
-    out = {'floor': {}, 'ceiling': {}, 'elevation': {}}
+             ('elevation', DB.ViewType.Elevation), ('section', DB.ViewType.Section))
+    out = {'floor': {}, 'ceiling': {}, 'elevation': {}, 'section': {}}
     for v in DB.FilteredElementCollector(doc).OfClass(DB.View) \
             .WhereElementIsNotElementType().ToElements():
         if not v.IsTemplate:
@@ -236,6 +279,214 @@ def template_maps(doc):
             if v.ViewType == view_type:
                 out[kind][v.Name] = v.Id
     return out
+
+
+def extract_room_plan_geometry(doc, room, offset_ft, cache=None):
+    """Read lightweight 2D architectural context (room boundary, walls, doors,
+    windows, columns) around ``room`` expanded by ``offset_ft``.
+
+    Uses ``BoundingBoxIntersectsFilter`` and stores only plain Python tuples so
+    no Revit element references are retained in ``cache``.
+    """
+    DB = api()
+    rid = eid_value(getattr(room, 'Id', None))
+    if cache is not None and rid in cache:
+        return cache[rid]
+
+    empty = {
+        'room_id': rid,
+        'room_bbox': (0.0, 0.0, 15.0, 12.0),
+        'room_z': (0.0, DEFAULT_ELEV_HEIGHT_FT),
+        'marker_center': (7.5, 6.0),
+        'room_loops': [],
+        'walls': [],
+        'doors': [],
+        'windows': [],
+        'columns': [],
+    }
+    if doc is None or room is None:
+        return empty
+    try:
+        bbox = room.get_BoundingBox(None)
+    except Exception:
+        bbox = None
+    if bbox is None:
+        return empty
+
+    rx0, ry0, rz0 = float(bbox.Min.X), float(bbox.Min.Y), float(bbox.Min.Z)
+    rx1, ry1, rz1 = float(bbox.Max.X), float(bbox.Max.Y), float(bbox.Max.Z)
+    marker_center = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5)
+    try:
+        loc = room.Location
+        if loc is not None and hasattr(loc, 'Point') and loc.Point is not None:
+            marker_center = (float(loc.Point.X), float(loc.Point.Y))
+    except Exception:
+        pass
+
+    room_loops = []
+    try:
+        opts = DB.SpatialElementBoundaryOptions()
+        for seg_list in (room.GetBoundarySegments(opts) or ()):
+            pts = []
+            for seg in seg_list:
+                try:
+                    c = seg.GetCurve()
+                    p0 = c.GetEndPoint(0)
+                    pts.append((float(p0.X), float(p0.Y)))
+                except Exception:
+                    continue
+            if len(pts) >= 3:
+                room_loops.append(pts)
+    except Exception:
+        pass
+
+    off = max(float(offset_ft), 0.0)
+    walls, doors, windows, columns = [], [], [], []
+    try:
+        outline = DB.Outline(
+            DB.XYZ(rx0 - off, ry0 - off, rz0 - 1.0),
+            DB.XYZ(rx1 + off, ry1 + off, rz1 + 1.0),
+        )
+        bb_filter = DB.BoundingBoxIntersectsFilter(outline)
+
+        # Walls
+        try:
+            for w in DB.FilteredElementCollector(doc) \
+                    .OfCategory(DB.BuiltInCategory.OST_Walls) \
+                    .WherePasses(bb_filter) \
+                    .WhereElementIsNotElementType().ToElements():
+                try:
+                    loc = w.Location
+                    if loc is None or not hasattr(loc, 'Curve') or loc.Curve is None:
+                        continue
+                    curve = loc.Curve
+                    p0 = curve.GetEndPoint(0)
+                    p1 = curve.GetEndPoint(1)
+                    thickness = 0.5
+                    try:
+                        if hasattr(w, 'Width') and w.Width > 0:
+                            thickness = float(w.Width)
+                    except Exception:
+                        pass
+                    walls.append(((float(p0.X), float(p0.Y)),
+                                  (float(p1.X), float(p1.Y)),
+                                  thickness))
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        # Doors
+        try:
+            for d in DB.FilteredElementCollector(doc) \
+                    .OfCategory(DB.BuiltInCategory.OST_Doors) \
+                    .WherePasses(bb_filter) \
+                    .WhereElementIsNotElementType().ToElements():
+                try:
+                    loc = d.Location
+                    if loc is None or not hasattr(loc, 'Point') or loc.Point is None:
+                        continue
+                    pt = loc.Point
+                    width = 3.0
+                    try:
+                        pw = d.Symbol.get_Parameter(DB.BuiltInParameter.DOOR_WIDTH)
+                        if pw and pw.AsDouble() > 0:
+                            width = float(pw.AsDouble())
+                    except Exception:
+                        pass
+                    facing = (0.0, 1.0)
+                    hand = (1.0, 0.0)
+                    try:
+                        fo = d.FacingOrientation
+                        ho = d.HandOrientation
+                        facing = (float(fo.X), float(fo.Y))
+                        hand = (float(ho.X), float(ho.Y))
+                    except Exception:
+                        pass
+                    doors.append({
+                        'center': (float(pt.X), float(pt.Y)),
+                        'width': width,
+                        'facing': facing,
+                        'hand': hand,
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        # Windows
+        try:
+            for win in DB.FilteredElementCollector(doc) \
+                    .OfCategory(DB.BuiltInCategory.OST_Windows) \
+                    .WherePasses(bb_filter) \
+                    .WhereElementIsNotElementType().ToElements():
+                try:
+                    loc = win.Location
+                    if loc is None or not hasattr(loc, 'Point') or loc.Point is None:
+                        continue
+                    pt = loc.Point
+                    width = 4.0
+                    try:
+                        pw = win.Symbol.get_Parameter(DB.BuiltInParameter.WINDOW_WIDTH)
+                        if pw and pw.AsDouble() > 0:
+                            width = float(pw.AsDouble())
+                    except Exception:
+                        pass
+                    hand = (1.0, 0.0)
+                    try:
+                        ho = win.HandOrientation
+                        hand = (float(ho.X), float(ho.Y))
+                    except Exception:
+                        pass
+                    windows.append({
+                        'center': (float(pt.X), float(pt.Y)),
+                        'width': width,
+                        'hand': hand,
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        # Columns (Architectural + Structural)
+        for cat_name in ('OST_Columns', 'OST_StructuralColumns'):
+            cat = getattr(DB.BuiltInCategory, cat_name, None)
+            if cat is None:
+                continue
+            try:
+                for col in DB.FilteredElementCollector(doc) \
+                        .OfCategory(cat) \
+                        .WherePasses(bb_filter) \
+                        .WhereElementIsNotElementType().ToElements():
+                    try:
+                        cb = col.get_BoundingBox(None)
+                        if cb is None:
+                            continue
+                        columns.append((
+                            float(cb.Min.X), float(cb.Min.Y),
+                            float(cb.Max.X), float(cb.Max.Y),
+                        ))
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    data = {
+        'room_id': rid,
+        'room_bbox': (rx0, ry0, rx1, ry1),
+        'room_z': (rz0, rz1),
+        'marker_center': marker_center,
+        'room_loops': room_loops,
+        'walls': walls,
+        'doors': doors,
+        'windows': windows,
+        'columns': columns,
+    }
+    if cache is not None:
+        cache[rid] = data
+    return data
 
 
 def titleblock_map(doc):
@@ -258,8 +509,12 @@ def titleblock_map(doc):
 DEFAULTS = {
     'floor': True, 'ceiling': False, 'elevations': False,
     'floor_type_id': None, 'ceiling_type_id': None, 'elevation_type_id': None,
-    'floor_template_id': None, 'ceiling_template_id': None, 'elevation_template_id': None,
+    'section_type_id': None,
+    'floor_template_id': None, 'ceiling_template_id': None,
+    'elevation_template_id': None, 'section_template_id': None,
     'offset_ft': 1000.0 / 304.8, 'cropbox_visible': True,
+    'top_offset_ft': None, 'bottom_offset_ft': None,
+    'preview_configs': None,
     'strip_side': 'right', 'strip_ft': 70.0 / 304.8,
 }
 
@@ -445,10 +700,25 @@ class RoomSheetGen(object):
                 vp.ViewTemplateId = template_id
         return vp
 
+    def _get_preview_config(self, room):
+        cfgs = self.opt.get('preview_configs')
+        if not cfgs:
+            return None
+        rid = eid_value(getattr(room, 'Id', None))
+        return cfgs.get(rid)
+
+    @staticmethod
+    def _bbox_from_rect(rect, z_min, z_max):
+        DB = api()
+        bb = DB.BoundingBoxXYZ()
+        bb.Min = DB.XYZ(float(rect[0]), float(rect[1]), float(z_min))
+        bb.Max = DB.XYZ(float(rect[2]), float(rect[3]), float(z_max))
+        return bb
+
     def create_room(self, room_item):
         """Views for one room: {'room_item', 'floor_plan', 'ceiling_plan',
-        'elevations'}, or None when the room has no bounding box. Each view is
-        its own committed transaction; SheetGenPending propagates."""
+        'elevations', 'sections'}, or None when the room has no bounding box.
+        Each view is its own committed transaction; SheetGenPending propagates."""
         DB = api()
         o = self.opt
         room = room_item.Element
@@ -460,13 +730,18 @@ class RoomSheetGen(object):
                            room_item.Number, room_item.Name))
             return None
         offset = o['offset_ft']
-        new_bbox = self._offset_bbox(room_bbox, offset)
+        preview_cfg = self._get_preview_config(room)
+        if preview_cfg is not None:
+            new_bbox = self._bbox_from_rect(preview_cfg.crop_rect,
+                                            room_bbox.Min.Z, room_bbox.Max.Z)
+        else:
+            new_bbox = self._offset_bbox(room_bbox, offset)
         try:
             qty = max(int(room_item.GenQty), 0)
         except Exception:
             qty = 1
         result = {'room_item': room_item, 'floor_plan': None, 'ceiling_plan': None,
-                  'elevations': []}
+                  'elevations': [], 'sections': []}
 
         if o['floor'] and o['floor_type_id'] and qty > 0:
             for idx in range(qty):
@@ -497,22 +772,45 @@ class RoomSheetGen(object):
             except Exception as ex:
                 result['elevations'] = []
                 self._fail("Elevation error for room {}: {}".format(room_item.Number, ex))
+
+        if preview_cfg is not None and getattr(preview_cfg, 'sections', None) and o.get('section_type_id'):
+            try:
+                self._create_sections(room_item, room, room_bbox, offset, preview_cfg, result)
+            except Exception as ex:
+                self._fail("Section error for room {}: {}".format(room_item.Number, ex))
         return result
 
-    def _apply_elevation_crop_height(self, ev, z_min, z_max):
-        """Fit elevation CropBox vertical range (local Y) to room height."""
+    def _apply_elevation_crop(self, ev, z_min, z_max, world_left_pt=None, world_right_pt=None):
+        """Fit elevation CropBox vertical range (local Y) and optional horizontal
+        extents (local X from world cut endpoints)."""
         DB = api()
         try:
             cb = ev.CropBox
-            origin_z = cb.Transform.Origin.Z
-            local_y_min = z_min - origin_z
-            local_y_max = z_max - origin_z
+            origin = cb.Transform.Origin
+            min_x, max_x = cb.Min.X, cb.Max.X
+            if world_left_pt is not None and world_right_pt is not None and hasattr(cb.Transform, 'BasisX'):
+                bx = cb.Transform.BasisX
+                dx1 = float(world_left_pt[0]) - float(origin.X)
+                dy1 = float(world_left_pt[1]) - float(origin.Y)
+                dx2 = float(world_right_pt[0]) - float(origin.X)
+                dy2 = float(world_right_pt[1]) - float(origin.Y)
+                px1 = dx1 * float(bx.X) + dy1 * float(bx.Y)
+                px2 = dx2 * float(bx.X) + dy2 * float(bx.Y)
+                lo_x, hi_x = min(px1, px2), max(px1, px2)
+                if hi_x > lo_x + 0.05:
+                    min_x, max_x = lo_x, hi_x
+            local_y_min = z_min - origin.Z
+            local_y_max = z_max - origin.Z
             if local_y_max > local_y_min:
-                cb.Min = DB.XYZ(cb.Min.X, local_y_min, cb.Min.Z)
-                cb.Max = DB.XYZ(cb.Max.X, local_y_max, cb.Max.Z)
+                cb.Min = DB.XYZ(min_x, local_y_min, cb.Min.Z)
+                cb.Max = DB.XYZ(max_x, local_y_max, cb.Max.Z)
                 ev.CropBox = cb
         except Exception as ex:
-            self.log.debug("Elevation CropBox height skipped: {}".format(ex))
+            self.log.debug("Elevation CropBox skipped: {}".format(ex))
+
+    def _apply_elevation_crop_height(self, ev, z_min, z_max):
+        """Backward-compatible wrapper for vertical elevation CropBox fitting."""
+        self._apply_elevation_crop(ev, z_min, z_max)
 
     def _create_elevations(self, room_item, room, room_bbox, offset, result):
         DB = api()
@@ -520,15 +818,37 @@ class RoomSheetGen(object):
         if host_plan is None:
             self._fail("No floor plan found for level to host elevation marker")
             return
-        center = room.Location.Point
+
+        cfg = self._get_preview_config(room)
+        if cfg is None:
+            loc_pt = room.Location.Point
+            eff_cfg = RoomPreviewConfig(
+                eid_value(getattr(room, 'Id', None)),
+                (room_bbox.Min.X, room_bbox.Min.Y, room_bbox.Max.X, room_bbox.Max.Y),
+                offset_ft=offset,
+                room_z=(room_bbox.Min.Z, room_bbox.Max.Z),
+                marker_center=(loc_pt.X, loc_pt.Y),
+            )
+            center = loc_pt
+        else:
+            if not cfg.elevations_enabled:
+                return
+            eff_cfg = cfg
+            center = DB.XYZ(cfg.marker_center[0], cfg.marker_center[1], room_bbox.Min.Z)
+
+        enabled_map = {d.direction: d for d in eff_cfg.enabled_elevation_dirs()}
+        if not enabled_map:
+            return
+
+        z_min, z_max = resolve_z_bounds(
+            room_bbox.Min.Z, room_bbox.Max.Z, offset,
+            top_override_ft=self.opt.get('top_offset_ft'),
+            bottom_override_ft=self.opt.get('bottom_offset_ft'),
+        )
         max_dim = max(room_bbox.Max.X - room_bbox.Min.X,
                       room_bbox.Max.Y - room_bbox.Min.Y) + offset * 2
-        raw_h = room_bbox.Max.Z - room_bbox.Min.Z
-        z_min = room_bbox.Min.Z - ELEV_Z_MARGIN_FT
-        z_max = (room_bbox.Max.Z if raw_h > 0.1 else room_bbox.Min.Z + DEFAULT_ELEV_HEIGHT_FT) + ELEV_Z_MARGIN_FT
         elev_template_id = self.opt['elevation_template_id']
         cropbox_visible = self.opt['cropbox_visible']
-        # Most capable marker type; nothing hosts 4 -> 4 single markers rotated 90 deg.
         elev_type_id, elev_type_name, elev_capacity = self._resolve_elevation_type()
         use_fallback = elev_capacity < 4
         if use_fallback:
@@ -537,6 +857,23 @@ class RoomSheetGen(object):
                 "Using 4 single markers rotated 90 degrees apart.".format(
                     elev_type_name, elev_capacity))
 
+        def _configure_or_discard(ev, sub_tx):
+            label = direction_label(ev)
+            dir_key = label[0] if label else None
+            dir_cfg = enabled_map.get(dir_key)
+            if dir_cfg is None:
+                if sub_tx.GetStatus() == DB.TransactionStatus.Started:
+                    sub_tx.RollBack()
+                return None
+            geom2d = compute_elevation_2d_geometry(eff_cfg.marker_center, dir_cfg)
+            p_off = ev.get_Parameter(DB.BuiltInParameter.VIEWER_BOUND_OFFSET_FAR)
+            if p_off:
+                p_off.Set(dir_cfg.far_clip_ft)
+            self.doc.Regenerate()
+            self._apply_elevation_crop(ev, z_min, z_max, geom2d['cut_p1'], geom2d['cut_p2'])
+            self._finalize_elevation_name(ev, room_item)
+            return ev
+
         with transaction(self.doc, "Create Interior Elevations"):
             scale = host_plan.Scale
             if not use_fallback:
@@ -544,53 +881,111 @@ class RoomSheetGen(object):
                     self.doc, elev_type_id, center, scale)
                 self.doc.Regenerate()
                 self._log_marker_debug(marker, elev_type_name)
-                # IsAvailableIndex() differs across versions (2023/2025): try each
-                # index and let the API reject a slot.
                 for idx in range(4):
+                    sub = DB.SubTransaction(self.doc)
                     try:
-                        with transaction(self.doc, "Create elevation direction",
-                                         subtransaction=True):
-                            ev = self._create_interior_elevation_view(
-                                marker, host_plan, idx, cropbox_visible, max_dim,
-                                offset, elev_template_id)
-                            self.doc.Regenerate()
-                            self._apply_elevation_crop_height(ev, z_min, z_max)
-                            self._finalize_elevation_name(ev, room_item)
-                        result['elevations'].append(ev)
+                        sub.Start()
+                        ev = self._create_interior_elevation_view(
+                            marker, host_plan, idx, cropbox_visible, max_dim,
+                            offset, elev_template_id)
+                        self.doc.Regenerate()
+                        kept = _configure_or_discard(ev, sub)
+                        if kept is not None:
+                            sub.Commit()
+                            result['elevations'].append(kept)
                     except Exception as ex:
+                        if sub.GetStatus() == DB.TransactionStatus.Started:
+                            sub.RollBack()
                         self._fail(
                             "Elevation index {} failed for room {} [host plan: '{}', type: "
                             "'{}', marker capacity: {}]: {}: {}".format(
                                 idx, room_item.Number, host_plan.Name, elev_type_name,
                                 elev_capacity, type(ex).__name__, ex))
+                    finally:
+                        if sub.GetStatus() not in (DB.TransactionStatus.Started,
+                                                   DB.TransactionStatus.Pending):
+                            sub.Dispose()
             else:
                 z_axis_top = DB.XYZ(center.X, center.Y, center.Z + 1.0)
                 for i in range(4):
+                    sub = DB.SubTransaction(self.doc)
                     try:
-                        with transaction(self.doc, "Create elevation direction",
-                                         subtransaction=True):
-                            marker_i = DB.ElevationMarker.CreateElevationMarker(
-                                self.doc, elev_type_id, center, scale)
-                            ev = self._create_interior_elevation_view(
-                                marker_i, host_plan, 0, cropbox_visible, max_dim,
-                                offset, elev_template_id)
-                            if i > 0:
-                                axis = DB.Line.CreateBound(center, z_axis_top)
-                                DB.ElementTransformUtils.RotateElement(
-                                    self.doc, marker_i.Id, axis, i * math.pi / 2.0)
-                            self.doc.Regenerate()
-                            self._apply_elevation_crop_height(ev, z_min, z_max)
-                            self._finalize_elevation_name(ev, room_item)
-                        result['elevations'].append(ev)
+                        sub.Start()
+                        marker_i = DB.ElevationMarker.CreateElevationMarker(
+                            self.doc, elev_type_id, center, scale)
+                        ev = self._create_interior_elevation_view(
+                            marker_i, host_plan, 0, cropbox_visible, max_dim,
+                            offset, elev_template_id)
+                        if i > 0:
+                            axis = DB.Line.CreateBound(center, z_axis_top)
+                            DB.ElementTransformUtils.RotateElement(
+                                self.doc, marker_i.Id, axis, i * math.pi / 2.0)
+                        self.doc.Regenerate()
+                        kept = _configure_or_discard(ev, sub)
+                        if kept is not None:
+                            sub.Commit()
+                            result['elevations'].append(kept)
                     except Exception as ex:
+                        if sub.GetStatus() == DB.TransactionStatus.Started:
+                            sub.RollBack()
                         self._fail(
                             "Fallback elevation {} of 4 failed for room {} [host plan: "
                             "'{}', type: '{}']: {}: {}".format(
                                 i + 1, room_item.Number, host_plan.Name, elev_type_name,
                                 type(ex).__name__, ex))
+                    finally:
+                        if sub.GetStatus() not in (DB.TransactionStatus.Started,
+                                                   DB.TransactionStatus.Pending):
+                            sub.Dispose()
             if not result['elevations']:
                 raise RuntimeError("No interior elevations could be created")
         self.created += len(result['elevations'])
+
+    def _create_sections(self, room_item, room, room_bbox, offset, cfg, result):
+        """Create Revit ViewSection views for every user-drawn green section line."""
+        DB = api()
+        section_type_id = self.opt.get('section_type_id')
+        if not section_type_id:
+            return
+        section_template_id = self.opt.get('section_template_id')
+        cropbox_visible = self.opt['cropbox_visible']
+        z_min, z_max = resolve_z_bounds(
+            room_bbox.Min.Z, room_bbox.Max.Z, offset,
+            top_override_ft=self.opt.get('top_offset_ft'),
+            bottom_override_ft=self.opt.get('bottom_offset_ft'),
+        )
+        for idx, sec in enumerate(cfg.sections, 1):
+            view_name = self._unique_view_name(
+                section_name(room_item, idx), DB.ViewType.Section)
+            try:
+                box_data = compute_section_box_3d(sec, z_min, z_max)
+                tf = DB.Transform.Identity
+                tf.Origin = DB.XYZ(*box_data['origin'])
+                tf.BasisX = DB.XYZ(*box_data['basis_x'])
+                tf.BasisY = DB.XYZ(*box_data['basis_y'])
+                tf.BasisZ = DB.XYZ(*box_data['basis_z'])
+                section_box = DB.BoundingBoxXYZ()
+                section_box.Transform = tf
+                section_box.Min = DB.XYZ(*box_data['min_pt'])
+                section_box.Max = DB.XYZ(*box_data['max_pt'])
+                with transaction(self.doc, "Create Section"):
+                    vs = DB.ViewSection.CreateSection(
+                        self.doc, section_type_id, section_box)
+                    vs.CropBoxActive = True
+                    vs.CropBoxVisible = cropbox_visible
+                    vs.Name = view_name
+                    p_far = vs.get_Parameter(DB.BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING)
+                    if p_far:
+                        p_far.Set(1)
+                    p_off = vs.get_Parameter(DB.BuiltInParameter.VIEWER_BOUND_OFFSET_FAR)
+                    if p_off:
+                        p_off.Set(float(sec.far_clip_ft))
+                    if section_template_id:
+                        vs.ViewTemplateId = section_template_id
+                result['sections'].append(vs)
+                self.created += 1
+            except Exception as ex:
+                self._fail("Section error for {}: {}".format(view_name, ex))
 
     # ── sheets ──────────────────────────────────────────────────────────────
     def _get_sheet_rect(self, sheet):
@@ -671,15 +1066,21 @@ class RoomSheetGen(object):
         return [v for v in (result.get('floor_plan'), result.get('ceiling_plan'))
                 if v is not None]
 
+    @staticmethod
+    def _detail_views(result):
+        return list(result.get('elevations') or []) + list(result.get('sections') or [])
+
     def _layout_combined(self, result, sheet):
-        """Plans left, 4 elevations right (2x2)."""
+        """Plans left, elevations + sections right."""
         usable = self._usable(sheet)
         plan_views = self._plan_views(result)
-        plan_centers, elev_centers = slot_centers(usable, len(plan_views), True)
+        detail_views = self._detail_views(result)
+        plan_centers, detail_centers = slot_centers(
+            usable, len(plan_views), True, detail_count=len(detail_views))
         for v, c in zip(plan_views, plan_centers):
             self._place_viewport_centered(sheet, v.Id, c[0], c[1], usable)
-        for ev, c in zip(result.get('elevations', [])[:4], elev_centers):
-            self._place_viewport_centered(sheet, ev.Id, c[0], c[1], usable)
+        for dv, c in zip(detail_views, detail_centers):
+            self._place_viewport_centered(sheet, dv.Id, c[0], c[1], usable)
 
     def _layout_separate(self, result, plan_sheet, elev_sheet):
         if plan_sheet:
@@ -690,9 +1091,11 @@ class RoomSheetGen(object):
                 self._place_viewport_centered(plan_sheet, v.Id, c[0], c[1], usable)
         if elev_sheet:
             usable = self._usable(elev_sheet)
-            _unused, elev_centers = slot_centers(usable, 0, False)
-            for ev, c in zip(result.get('elevations', [])[:4], elev_centers):
-                self._place_viewport_centered(elev_sheet, ev.Id, c[0], c[1], usable)
+            detail_views = self._detail_views(result)
+            _unused, detail_centers = slot_centers(
+                usable, 0, False, detail_count=len(detail_views))
+            for dv, c in zip(detail_views, detail_centers):
+                self._place_viewport_centered(elev_sheet, dv.Id, c[0], c[1], usable)
 
     def layout(self, result, titleblock_id, combined, use_group=True):
         """Sheets of one room (in its own TransactionGroup by default)."""
@@ -703,11 +1106,11 @@ class RoomSheetGen(object):
 
     def _layout_room_sheets(self, result, titleblock_id, combined):
         room_item = result['room_item']
-        has_plans = result['floor_plan'] or result['ceiling_plan']
-        has_elevs = bool(result['elevations'])
+        has_plans = result.get('floor_plan') or result.get('ceiling_plan')
+        has_details = bool(self._detail_views(result))
         sheets = []
         if combined:
-            if has_plans or has_elevs:
+            if has_plans or has_details:
                 sheet = self._create_sheet(room_item, titleblock_id)
                 self._layout_combined(result, sheet)
                 sheets.append(sheet)
@@ -717,7 +1120,7 @@ class RoomSheetGen(object):
             p_sheet = self._create_sheet(room_item, titleblock_id,
                                          name_suffix="Plans", num_suffix="P")
             sheets.append(p_sheet)
-        if has_elevs:
+        if has_details:
             e_sheet = self._create_sheet(room_item, titleblock_id,
                                          name_suffix="Elevations", num_suffix="E")
             sheets.append(e_sheet)

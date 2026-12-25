@@ -163,66 +163,198 @@
                                     </Grid>
                                 </Border>
 
-                                <!-- DataGrid: Docked flush in Row 1 -->
-                                <Grid Grid.Row="1">
-                                    <DataGrid x:Name="room_datagrid" Style="{StaticResource T3.DataGrid}"
-                                              BorderThickness="0"
-                                              AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                                              SelectionMode="Extended" IsReadOnly="False"
-                                              HorizontalScrollBarVisibility="Disabled"
-                                              EnableRowVirtualization="True"
-                                              SelectionChanged="room_selection_changed"
-                                              PreviewMouseLeftButtonDown="room_row_clicked">
-                                        <DataGrid.Columns>
-                                            <DataGridTemplateColumn Width="36"
-                                                                    HeaderStyle="{StaticResource T3.DataGridColumnHeader.Check}"
-                                                                    CellStyle="{StaticResource T3.DataGridCell.Check}">
-                                                <DataGridTemplateColumn.Header>
-                                                    <CheckBox x:Name="chk_all_room_datagrid" Style="{StaticResource T3.CheckBox.Cell}"
-                                                              Click="select_all_room_datagrid_clicked"
-                                                              ToolTip="Select all rows"/>
-                                                </DataGridTemplateColumn.Header>
-                                                <DataGridTemplateColumn.CellTemplate>
-                                                    <DataTemplate>
-                                                        <Grid>
-                                                            <TextBlock x:Name="row_is_selected_text" Text="{Binding IsSelected}" Visibility="Collapsed"/>
-                                                            <CheckBox IsChecked="{Binding Text, ElementName=row_is_selected_text, Mode=OneWay}"
-                                                                      Style="{StaticResource T3.CheckBox.Cell}"
-                                                                      Click="room_row_checkbox_clicked"/>
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </DataGridTemplateColumn.CellTemplate>
-                                            </DataGridTemplateColumn>
-                                            <DataGridTextColumn Header="NUMBER" Binding="{Binding Number}" IsReadOnly="True" Width="80"
-                                                                ElementStyle="{StaticResource T3.Cell.Mono}"/>
-                                            <DataGridTextColumn Header="ROOM NAME" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
-                                            <DataGridTextColumn Header="TYPE" Binding="{Binding RoomType}" IsReadOnly="True" Width="90"
-                                                                ElementStyle="{StaticResource T3.Cell.Muted}"/>
-                                            <DataGridTextColumn Header="LEVEL" Binding="{Binding Level}" IsReadOnly="True" Width="90"
-                                                                ElementStyle="{StaticResource T3.Cell.Muted}"/>
-                                            <DataGridTextColumn Header="PLANS" Binding="{Binding FloorPlanCount}" IsReadOnly="True" Width="70"
-                                                                ElementStyle="{StaticResource T3.Cell.Mono}"/>
-                                            <DataGridTextColumn Header="QTY" Binding="{Binding GenQty, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                IsReadOnly="False" Width="60"
-                                                                ElementStyle="{StaticResource T3.Cell.Mono}"/>
-                                        </DataGrid.Columns>
-                                    </DataGrid>
+                                <!-- Split view: DataGrid (top) + collapsible Room Preview (bottom) -->
+                                <Grid x:Name="rooms_split_grid" Grid.Row="1">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition x:Name="row_room_grid" Height="*" MinHeight="110"/>
+                                        <RowDefinition x:Name="row_preview_splitter" Height="Auto"/>
+                                        <RowDefinition x:Name="row_preview_panel" Height="0"/>
+                                    </Grid.RowDefinitions>
 
-                                    <!-- Empty State -->
-                                    <Grid IsHitTestVisible="False" Panel.ZIndex="1">
-                                        <Grid.Style>
-                                            <Style TargetType="Grid">
-                                                <Setter Property="Margin" Value="{StaticResource T3.Pad.Panel}"/>
-                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ElementName=room_datagrid, Path=HasItems}" Value="False">
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Grid.Style>
-                                        <TextBlock x:Name="room_grid_empty" Text="No rooms match the current search.&#x0a;Clear the search, or place rooms in Revit and reopen SheetGen." Style="{StaticResource T3.Empty}"/>
+                                    <Grid Grid.Row="0">
+                                        <DataGrid x:Name="room_datagrid" Style="{StaticResource T3.DataGrid}"
+                                                  BorderThickness="0"
+                                                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                                  SelectionMode="Extended" IsReadOnly="False"
+                                                  HorizontalScrollBarVisibility="Disabled"
+                                                  EnableRowVirtualization="True"
+                                                  SelectionChanged="room_selection_changed"
+                                                  PreviewMouseLeftButtonDown="room_row_clicked">
+                                            <DataGrid.Columns>
+                                                <DataGridTemplateColumn Width="36"
+                                                                        HeaderStyle="{StaticResource T3.DataGridColumnHeader.Check}"
+                                                                        CellStyle="{StaticResource T3.DataGridCell.Check}">
+                                                    <DataGridTemplateColumn.Header>
+                                                        <CheckBox x:Name="chk_all_room_datagrid" Style="{StaticResource T3.CheckBox.Cell}"
+                                                                  Click="select_all_room_datagrid_clicked"
+                                                                  ToolTip="Select all rows"/>
+                                                    </DataGridTemplateColumn.Header>
+                                                    <DataGridTemplateColumn.CellTemplate>
+                                                        <DataTemplate>
+                                                            <Grid>
+                                                                <TextBlock x:Name="row_is_selected_text" Text="{Binding IsSelected}" Visibility="Collapsed"/>
+                                                                <CheckBox IsChecked="{Binding Text, ElementName=row_is_selected_text, Mode=OneWay}"
+                                                                          Style="{StaticResource T3.CheckBox.Cell}"
+                                                                          Click="room_row_checkbox_clicked"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </DataGridTemplateColumn.CellTemplate>
+                                                </DataGridTemplateColumn>
+                                                <DataGridTextColumn Header="NUMBER" Binding="{Binding Number}" IsReadOnly="True" Width="80"
+                                                                    ElementStyle="{StaticResource T3.Cell.Mono}"/>
+                                                <DataGridTextColumn Header="ROOM NAME" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
+                                                <DataGridTextColumn Header="TYPE" Binding="{Binding RoomType}" IsReadOnly="True" Width="90"
+                                                                    ElementStyle="{StaticResource T3.Cell.Muted}"/>
+                                                <DataGridTextColumn Header="LEVEL" Binding="{Binding Level}" IsReadOnly="True" Width="90"
+                                                                    ElementStyle="{StaticResource T3.Cell.Muted}"/>
+                                                <DataGridTextColumn Header="PLANS" Binding="{Binding FloorPlanCount}" IsReadOnly="True" Width="62"
+                                                                    ElementStyle="{StaticResource T3.Cell.Mono}"/>
+                                                <DataGridTextColumn Header="CUTS" Binding="{Binding CutsSummary}" IsReadOnly="True" Width="68"
+                                                                    HeaderStyle="{StaticResource T3.DataGridColumnHeader.Center}"
+                                                                    ElementStyle="{StaticResource T3.Cell.Center}"/>
+                                                <DataGridTextColumn Header="QTY" Binding="{Binding GenQty, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                    IsReadOnly="False" Width="56"
+                                                                    ElementStyle="{StaticResource T3.Cell.Mono}"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+
+                                        <!-- Empty State -->
+                                        <Grid IsHitTestVisible="False" Panel.ZIndex="1">
+                                            <Grid.Style>
+                                                <Style TargetType="Grid">
+                                                    <Setter Property="Margin" Value="{StaticResource T3.Pad.Panel}"/>
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding ElementName=room_datagrid, Path=HasItems}" Value="False">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Grid.Style>
+                                            <TextBlock x:Name="room_grid_empty" Text="No rooms match the current search.&#x0a;Clear the search, or place rooms in Revit and reopen SheetGen." Style="{StaticResource T3.Empty}"/>
+                                        </Grid>
                                     </Grid>
+
+                                    <GridSplitter x:Name="preview_splitter" Grid.Row="1"
+                                                  Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                                  Background="{StaticResource T3.Border}"
+                                                  Visibility="Collapsed"
+                                                  ResizeBehavior="PreviousAndNext" ResizeDirection="Rows"
+                                                  Cursor="SizeNS"/>
+
+                                    <!-- Interactive 2D Room Preview Panel -->
+                                    <Border x:Name="room_preview_panel" Grid.Row="2"
+                                            Visibility="Collapsed"
+                                            Background="{StaticResource T3.Surface}"
+                                            BorderBrush="{StaticResource T3.Border}"
+                                            BorderThickness="0,1,0,0">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="*"/>
+                                            </Grid.RowDefinitions>
+
+                                            <!-- Mini Toolbar -->
+                                            <Border Grid.Row="0" Background="{StaticResource T3.SurfaceSunken}"
+                                                    BorderBrush="{StaticResource T3.Border}" BorderThickness="0,0,0,1"
+                                                    Padding="10,5">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="lbl_preview_room" Grid.Column="0"
+                                                               Text="Select a room to preview"
+                                                               Style="{StaticResource T3.BodyStrong}"
+                                                               FontSize="{StaticResource T3.Size.Caption}"
+                                                               VerticalAlignment="Center"
+                                                               Margin="0,0,8,0"/>
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Button x:Name="btn_add_elevation" Content="+ Elevation"
+                                                                Style="{StaticResource T3.Button.Secondary}"
+                                                                Height="24" MinWidth="0" Padding="8,0"
+                                                                FontSize="{StaticResource T3.Size.Caption}"
+                                                                Margin="0,0,6,0"
+                                                                ToolTip="Toggle interior elevation marker (4 directions) at room center"
+                                                                Click="add_elevation_clicked"/>
+                                                        <ToggleButton x:Name="btn_add_section" Content="+ Section"
+                                                                      Height="24" Padding="8,0" Margin="0,0,6,0"
+                                                                      Cursor="Hand" FocusVisualStyle="{x:Null}"
+                                                                      FontFamily="{StaticResource T3.Font}"
+                                                                      FontSize="{StaticResource T3.Size.Caption}"
+                                                                      FontWeight="SemiBold"
+                                                                      ToolTip="Draw a section line (click-drag A&#x2192;B; hold Shift for free angle; Esc to exit)"
+                                                                      Checked="add_section_toggled"
+                                                                      Unchecked="add_section_toggled">
+                                                            <ToggleButton.Template>
+                                                                <ControlTemplate TargetType="ToggleButton">
+                                                                    <Border x:Name="bd"
+                                                                            Background="{StaticResource T3.Surface}"
+                                                                            BorderBrush="{StaticResource T3.Border}"
+                                                                            BorderThickness="1"
+                                                                            CornerRadius="{StaticResource T3.R.Control}"
+                                                                            Padding="{TemplateBinding Padding}">
+                                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource T3.SurfaceSunken}"/>
+                                                                        </Trigger>
+                                                                        <Trigger Property="IsChecked" Value="True">
+                                                                            <Setter TargetName="bd" Property="Background" Value="#16A34A"/>
+                                                                            <Setter TargetName="bd" Property="BorderBrush" Value="#15803D"/>
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </ToggleButton.Template>
+                                                        </ToggleButton>
+                                                        <Button x:Name="btn_reset_preview" Content="Reset"
+                                                                Style="{StaticResource T3.Button.Ghost}"
+                                                                Height="24" MinWidth="0" Padding="8,0"
+                                                                FontSize="{StaticResource T3.Size.Caption}"
+                                                                Margin="0,0,4,0"
+                                                                ToolTip="Reset crop, elevations and sections for this room"
+                                                                Click="reset_preview_clicked"/>
+                                                        <Button x:Name="btn_hide_preview" Content="&#x25BC;"
+                                                                Style="{StaticResource T3.Button.Ghost}"
+                                                                Height="24" MinWidth="28" Padding="6,0"
+                                                                FontSize="10"
+                                                                ToolTip="Hide Preview"
+                                                                Click="hide_preview_clicked"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Canvas Host -->
+                                            <Grid Grid.Row="1" Background="#FAFAFB" ClipToBounds="True">
+                                                <Canvas x:Name="room_preview_canvas"
+                                                        Background="Transparent"
+                                                        ClipToBounds="True"
+                                                        Focusable="True"
+                                                        MouseLeftButtonDown="preview_mouse_down"
+                                                        MouseLeftButtonUp="preview_mouse_up"
+                                                        MouseMove="preview_mouse_move"
+                                                        MouseWheel="preview_mouse_wheel"
+                                                        MouseDown="preview_any_mouse_down"
+                                                        MouseUp="preview_any_mouse_up"
+                                                        SizeChanged="preview_size_changed"/>
+                                                <Border HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                                        Margin="8,0,0,6" Padding="6,2"
+                                                        CornerRadius="{StaticResource T3.R.Pill}"
+                                                        Background="#E6FFFFFF"
+                                                        BorderBrush="{StaticResource T3.Border}"
+                                                        BorderThickness="1"
+                                                        IsHitTestVisible="False">
+                                                    <TextBlock x:Name="lbl_preview_hint"
+                                                               Text="Wheel: Zoom &#xB7; Mid-drag: Pan &#xB7; Backspace: Flip &#xB7; Del: Delete"
+                                                               FontFamily="{StaticResource T3.Font}"
+                                                               FontSize="10.5"
+                                                               Foreground="{StaticResource T3.TextMuted}"/>
+                                                </Border>
+                                            </Grid>
+                                        </Grid>
+                                    </Border>
                                 </Grid>
                             </Grid>
 
@@ -261,6 +393,11 @@
                                         <TextBlock Text="ELEVATIONS" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
                                         <ComboBox x:Name="cmb_elev_template" Style="{StaticResource T3.ComboBox}"
                                                   ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                  Margin="0,0,0,12" SelectionChanged="mockup_setting_changed"/>
+
+                                        <TextBlock Text="SECTION TEMPLATE" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="cmb_section_template" Style="{StaticResource T3.ComboBox}"
+                                                  ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
                                                   Margin="0,0,0,16" SelectionChanged="mockup_setting_changed"/>
 
                                         <!-- Options Card -->
@@ -268,7 +405,7 @@
                                         <CheckBox x:Name="chk_cropbox_visible" Content="Show Crop Box"
                                                   Style="{StaticResource T3.CheckBox}" IsChecked="True" Margin="0,0,0,8"/>
 
-                                        <Grid Margin="0,0,0,16">
+                                        <Grid Margin="0,0,0,8">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="8"/>
@@ -279,6 +416,68 @@
                                             <TextBox x:Name="txt_offset" Grid.Column="2" Text="1.0"
                                                      Style="{StaticResource T3.TextBox.Mono}"
                                                      TextChanged="offset_changed"/>
+                                        </Grid>
+
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" x:Name="lbl_top_offset" Text="TOP OFFSET (MM)" Style="{StaticResource T3.Caption}"
+                                                       VerticalAlignment="Center"/>
+                                            <Grid Grid.Column="2">
+                                                <TextBox x:Name="txt_top_offset" Text=""
+                                                         Style="{StaticResource T3.TextBox.Mono}"
+                                                         TextChanged="offset_changed"/>
+                                                <TextBlock Text="Auto (+Offset)" IsHitTestVisible="False"
+                                                           Margin="8,0" VerticalAlignment="Center"
+                                                           FontFamily="{StaticResource T3.Font}"
+                                                           FontSize="{StaticResource T3.Size.Caption}"
+                                                           Foreground="{StaticResource T3.TextDisabled}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ElementName=txt_top_offset, Path=Text}" Value="">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                        </Grid>
+
+                                        <Grid Margin="0,0,0,16">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" x:Name="lbl_bottom_offset" Text="BOTTOM OFFSET (MM)" Style="{StaticResource T3.Caption}"
+                                                       VerticalAlignment="Center"/>
+                                            <Grid Grid.Column="2">
+                                                <TextBox x:Name="txt_bottom_offset" Text=""
+                                                         Style="{StaticResource T3.TextBox.Mono}"
+                                                         TextChanged="offset_changed"/>
+                                                <TextBlock Text="Auto (+Offset)" IsHitTestVisible="False"
+                                                           Margin="8,0" VerticalAlignment="Center"
+                                                           FontFamily="{StaticResource T3.Font}"
+                                                           FontSize="{StaticResource T3.Size.Caption}"
+                                                           Foreground="{StaticResource T3.TextDisabled}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ElementName=txt_bottom_offset, Path=Text}" Value="">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
                                         </Grid>
 
                                         <!-- Tip Callout -->

@@ -385,20 +385,20 @@ class TestSheetGenFixes(unittest.TestCase):
         room_item = types.SimpleNamespace(Number="101", Name="Living")
         room = types.SimpleNamespace(LevelId=101, Location=types.SimpleNamespace(Point=_XYZ(0, 0, 10)))
 
-        # Valid room height (10 -> 19 => 9 ft)
+        # Valid room height (10 -> 19 => 9 ft) with offset 1.0 ft
         res = {"elevations": []}
         gen._create_elevations(room_item, room, _BBox(_XYZ(0, 0, 10), _XYZ(12, 10, 19)), 1.0, res)
         self.assertEqual(len(res["elevations"]), 4)
         for ev in res["elevations"]:
-            self.assertAlmostEqual(ev.CropBox.Min.Y, 10.0 - sg.ELEV_Z_MARGIN_FT - 10.0)
-            self.assertAlmostEqual(ev.CropBox.Max.Y, 19.0 + sg.ELEV_Z_MARGIN_FT - 10.0)
+            self.assertAlmostEqual(ev.CropBox.Min.Y, 10.0 - 1.0 - 10.0)
+            self.assertAlmostEqual(ev.CropBox.Max.Y, 19.0 + 1.0 - 10.0)
 
-        # Invalid room height (0 ft) -> fallback to DEFAULT_ELEV_HEIGHT_FT (10.0)
+        # Invalid room height (0 ft) -> fallback to DEFAULT_ELEV_HEIGHT_FT (10.0) +/- offset 1.0 ft
         res2 = {"elevations": []}
         gen._create_elevations(room_item, room, _BBox(_XYZ(0, 0, 10), _XYZ(12, 10, 10)), 1.0, res2)
         for ev in res2["elevations"]:
-            self.assertAlmostEqual(ev.CropBox.Min.Y, 10.0 - sg.ELEV_Z_MARGIN_FT - 10.0)
-            self.assertAlmostEqual(ev.CropBox.Max.Y, 20.0 + sg.ELEV_Z_MARGIN_FT - 10.0)
+            self.assertAlmostEqual(ev.CropBox.Min.Y, 10.0 - 1.0 - 10.0)
+            self.assertAlmostEqual(ev.CropBox.Max.Y, 20.0 + 1.0 - 10.0)
 
     def test_08_layout_use_group_flag(self):
         tx_log = []

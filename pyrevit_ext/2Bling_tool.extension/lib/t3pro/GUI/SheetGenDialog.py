@@ -48,10 +48,17 @@ clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
 
-from System.Windows import WindowState, Visibility, Thickness, CornerRadius, HorizontalAlignment, VerticalAlignment, FontWeights
+from System.Windows import (
+    WindowState, Visibility, Thickness, CornerRadius,
+    HorizontalAlignment, VerticalAlignment, FontWeights,
+    GridLength, GridUnitType, Point,
+)
 from System.Windows.Controls import Border, Grid, TextBlock, Canvas, DataGridRow, CheckBox, TextBox
-from System.Windows.Media import SolidColorBrush, Color, VisualTreeHelper
-from System.Windows.Shapes import Line
+from System.Windows.Input import Keyboard, Key, ModifierKeys, MouseButton, Cursors
+from System.Windows.Media import (
+    SolidColorBrush, Color, VisualTreeHelper, DoubleCollection, PointCollection,
+)
+from System.Windows.Shapes import Line, Rectangle, Ellipse, Polygon, Polyline
 
 from pyrevit import revit, DB, forms, script
 from Autodesk.Revit.DB import (
@@ -72,6 +79,19 @@ from t3pro.GUI.WPF_Base import T3WPFWindow, to_items_source
 from t3pro.Snippets._compat import eid_value, get_log_path
 from t3pro.Snippets._units import project_length_unit, paper_unit, MILLIMETERS
 from t3pro.Snippets import sheetgen as sg     # the Revit side, shared with generate_room_views
+from t3pro.Snippets._sheetgen_preview import (
+    RoomPreviewConfig,
+    CanvasViewport,
+    flip_section,
+    resolve_z_bounds,
+    compute_elevation_2d_geometry,
+    section_2d_geometry,
+    snap_orthogonal,
+    elevation_marker_ui_positions,
+    hit_test_preview,
+    ELEV_DIRS,
+    MM_PER_FT,
+)
 
 # ╦  ╦╔═╗╦═╗╦╔═╗╔╗ ╦  ╔═╗╔═╗
 # ╚╗╔╝╠═╣╠╦╝║╠═╣╠╩╗║  ║╣ ╚═╗
@@ -126,6 +146,7 @@ class RoomItem(object):
     """Represents a room item in the DataGrid."""
     def __init__(self, room_element, existing_plan_names=None):
         self.Element = room_element
+        self.RoomId = eid_value(room_element.Id)
         self.IsSelected = False
         p_num = room_element.get_Parameter(DB.BuiltInParameter.ROOM_NUMBER)
         self.Number = p_num.AsString() if p_num else ""
@@ -147,6 +168,9 @@ class RoomItem(object):
             self.FloorPlanCount = sum(1 for name in existing_plan_names if search_suffix in name)
         else:
             self.FloorPlanCount = 0
+
+        # Preview cuts summary shown in DataGrid CUTS column
+        self.CutsSummary = "4E"
 
         # Quantity to generate
         self.GenQty = 1
@@ -173,11 +197,21 @@ class CreateRoomPlanWindow(T3WPFWindow):
             doc = doc_param
         if uidoc_param:
             uidoc = uidoc_param
+        self._initializing = True
         T3WPFWindow.__init__(self, XAML_FILE)
         self._all_rooms = []
         self._first_sheet = None
         self._generated_sheets = []
         self._tb_size_cache = {}  # titleblock type id -> (w, h) feet
+        self._preview_configs = {}
+        self._plan_geom_cache = {}
+        self._preview_room = None
+        self._preview_viewport = CanvasViewport(500.0, 320.0)
+        self._preview_open = False
+        self._section_draw_mode = False
+        self._drag_state = None
+        self._pan_state = None
+        self._temp_section_pts = None
         self._load_rooms()
         self._load_view_templates()
         self._load_plan_type_options()
@@ -188,6 +222,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._apply_units()
         self._update_status()
         self._update_mockup()
+        self._initializing = False
 
     def _apply_units(self):
         """Unit labels + defaults: crop offset in the project unit, header
@@ -195,6 +230,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
         the text boxes fires their TextChanged (mockup redraw)."""
         self.lbl_offset.Text = self._unit.label("OFFSET")
         self.txt_offset.Text = self._unit.default_text(DEFAULT_OFFSET_MM)
+        self.lbl_top_offset.Text = self._unit.label("TOP OFFSET")
+        self.lbl_bottom_offset.Text = self._unit.label("BOTTOM OFFSET")
         self.lbl_strip_size.Text = self._paper.label("HEADER SIZE")
         self.txt_strip_mm.Text = self._paper.default_text(DEFAULT_STRIP_MM)
 
@@ -234,23 +271,26 @@ class CreateRoomPlanWindow(T3WPFWindow):
             self.room_datagrid.SelectedItem = self._all_rooms[0]
 
     def _load_view_templates(self):
-        """Floor Plan / Ceiling Plan / Elevation templates into their combo boxes."""
+        """Floor Plan / Ceiling Plan / Elevation / Section templates into combo boxes."""
         maps = sg.template_maps(doc)
         self._plan_template_map = maps['floor']
         self._rcp_template_map = maps['ceiling']
         self._elev_template_map = maps['elevation']
+        self._section_template_map = maps.get('section', {})
         for combo, mapping in ((self.cmb_plan_template, self._plan_template_map),
                                (self.cmb_rcp_template, self._rcp_template_map),
-                               (self.cmb_elev_template, self._elev_template_map)):
+                               (self.cmb_elev_template, self._elev_template_map),
+                               (self.cmb_section_template, self._section_template_map)):
             combo.Items.Add("<None>")
             for name in sorted(mapping):
                 combo.Items.Add(name)
             combo.SelectedIndex = 0
 
     def _load_plan_type_options(self):
-        """Floor Plan / Ceiling Plan / Elevation view family types (None = missing)."""
+        """Floor Plan / Ceiling Plan / Elevation / Section view family types."""
         (self._floor_plan_type_id, self._ceiling_plan_type_id,
          self._elevation_type_id) = sg.find_view_types(doc)
+        self._section_type_id = sg.find_section_type(doc)
 
     def _load_title_blocks(self):
         """Load all title block types into cmb_titleblock."""
@@ -330,8 +370,12 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self.pnl_layout_options.Opacity = 1.0 if enabled else 0.45
 
     def room_selection_changed(self, sender, e):
-        """Handle selected room change to update the realtime preview."""
+        """Handle selected room change to open/update the interactive preview."""
         self._update_status()
+        if not getattr(self, '_initializing', False):
+            item = getattr(self.room_datagrid, 'SelectedItem', None)
+            if item is not None:
+                self._open_preview_for_room(item)
         self._update_mockup()
 
     def room_row_checkbox_clicked(self, sender, e):
@@ -349,32 +393,28 @@ class CreateRoomPlanWindow(T3WPFWindow):
             logger.debug("Error handling room checkbox click: {}".format(ex))
 
     def room_row_clicked(self, sender, e):
-        """Handle click on a Room List row to toggle its checkbox.
+        """Clicking a row highlights it and opens the interactive 2D preview.
 
-        Lets users click anywhere on a row to toggle IsSelected, in addition
-        to using the checkbox itself (same UX as BatchOut's sheet list).
+        CheckBox ticks are handled independently by ``room_row_checkbox_clicked``
+        and editable TextBox cells pass through untouched.
         """
         try:
             row = None
             element = e.OriginalSource
             while element is not None:
                 if isinstance(element, (TextBox, CheckBox)):
-                    # Click was on the checkbox or an editable cell - let it handle itself
                     return
                 if isinstance(element, DataGridRow):
                     row = element
                     break
                 element = VisualTreeHelper.GetParent(element)
 
-            if row is not None:
+            if row is not None and row.Item is not None:
                 data_item = row.Item
-                if data_item is not None:
-                    data_item.IsSelected = not data_item.IsSelected
-                    self.room_datagrid.Items.Refresh()
-                    self._update_status()
-                    self._update_mockup()
-                    self.sync_header_checkbox(
-                        self.FindName("chk_all_room_datagrid"), self.room_datagrid, "IsSelected")
+                row.IsSelected = True
+                self.room_datagrid.SelectedItem = data_item
+                if not getattr(self, '_initializing', False):
+                    self._open_preview_for_room(data_item)
         except Exception as ex:
             logger.debug("Error handling room row click: {}".format(ex))
 
@@ -383,8 +423,673 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._update_mockup()
 
     def offset_changed(self, sender, e):
-        """Handle offset textbox text changes to redraw mockup."""
+        """Handle offset textbox text changes to sync preview defaults and mockup."""
+        if getattr(self, '_initializing', False) or not hasattr(self, '_preview_configs'):
+            return
+        off = self._get_offset()
+        for cfg in self._preview_configs.values():
+            cfg.sync_default_offset(off)
+        if self._preview_open:
+            self._redraw_room_preview()
         self._update_mockup()
+
+    # ── Interactive 2D Room Preview ───────────────────
+    def _ensure_preview_config(self, room_item):
+        """Lazily build and cache RoomPreviewConfig + architectural plan geometry."""
+        rid = room_item.RoomId
+        off = self._get_offset()
+        geom = sg.extract_room_plan_geometry(doc, room_item.Element, off, self._plan_geom_cache)
+        cfg = self._preview_configs.get(rid)
+        if cfg is None:
+            cfg = RoomPreviewConfig(
+                rid,
+                geom['room_bbox'],
+                offset_ft=off,
+                room_z=geom['room_z'],
+                marker_center=geom['marker_center'],
+            )
+            self._preview_configs[rid] = cfg
+        room_item.CutsSummary = cfg.cuts_summary()
+        return cfg, geom
+
+    def _sync_cuts_summary(self, room_item):
+        if room_item is None:
+            return
+        cfg = self._preview_configs.get(room_item.RoomId)
+        if cfg is not None:
+            room_item.CutsSummary = cfg.cuts_summary()
+            try:
+                self.room_datagrid.Items.Refresh()
+            except Exception:
+                pass
+
+    def _fit_preview_viewport(self, cfg):
+        """Fit viewport to the room crop rect expanded slightly for far-clip lines."""
+        cw = float(getattr(self.room_preview_canvas, 'ActualWidth', 0.0) or 0.0)
+        ch = float(getattr(self.room_preview_canvas, 'ActualHeight', 0.0) or 0.0)
+        if cw > 20.0 and ch > 20.0:
+            self._preview_viewport.canvas_w = cw
+            self._preview_viewport.canvas_h = ch
+        x0, y0, x1, y1 = cfg.crop_rect
+        pad_x = max((x1 - x0) * 0.18, 2.0)
+        pad_y = max((y1 - y0) * 0.18, 2.0)
+        self._preview_viewport.fit_to_rect(x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y, padding_px=28.0)
+
+    def _update_preview_header(self, room_item, cfg):
+        rx0, ry0, rx1, ry1 = cfg.room_bbox
+        w_mm = int(round((rx1 - rx0) * MM_PER_FT))
+        h_mm = int(round((ry1 - ry0) * MM_PER_FT))
+        lvl = " ({})".format(room_item.Level) if room_item.Level else ""
+        self.lbl_preview_room.Text = "#{} - {}{}   {}x{} mm".format(
+            room_item.Number, room_item.Name, lvl, w_mm, h_mm)
+
+    def _open_preview_for_room(self, room_item):
+        """Expand the preview panel (if collapsed) and display ``room_item``."""
+        if room_item is None:
+            return
+        self._preview_room = room_item
+        cfg, _geom = self._ensure_preview_config(room_item)
+        if not self._preview_open:
+            self.row_room_grid.Height = GridLength(45.0, GridUnitType.Star)
+            self.row_preview_panel.Height = GridLength(55.0, GridUnitType.Star)
+            self.row_preview_panel.MinHeight = 180.0
+            self.preview_splitter.Visibility = Visibility.Visible
+            self.room_preview_panel.Visibility = Visibility.Visible
+            self._preview_open = True
+            try:
+                self.room_datagrid.ScrollIntoView(room_item)
+            except Exception:
+                pass
+        self._update_preview_header(room_item, cfg)
+        self._fit_preview_viewport(cfg)
+        self._redraw_room_preview()
+
+    def hide_preview_clicked(self, sender, e):
+        """Collapse the interactive room preview back to 100% DataGrid."""
+        self._set_section_draw_mode(False)
+        self._drag_state = None
+        self._pan_state = None
+        self._preview_open = False
+        self.room_preview_panel.Visibility = Visibility.Collapsed
+        self.preview_splitter.Visibility = Visibility.Collapsed
+        self.row_preview_panel.MinHeight = 0.0
+        self.row_preview_panel.Height = GridLength(0.0)
+        self.row_room_grid.Height = GridLength(1.0, GridUnitType.Star)
+
+    def _set_section_draw_mode(self, active):
+        self._section_draw_mode = bool(active)
+        self._temp_section_pts = None
+        try:
+            self.btn_add_section.IsChecked = self._section_draw_mode
+        except Exception:
+            pass
+        try:
+            self.room_preview_canvas.Cursor = Cursors.Cross if self._section_draw_mode else Cursors.Arrow
+        except Exception:
+            pass
+        try:
+            if self._section_draw_mode:
+                self.lbl_preview_hint.Text = "Drag A\u2192B to draw Section \u00b7 Shift: free angle \u00b7 Esc: exit"
+            else:
+                self.lbl_preview_hint.Text = "Wheel: Zoom \u00b7 Mid-drag: Pan \u00b7 Backspace: Flip \u00b7 Del: Delete"
+        except Exception:
+            pass
+
+    def add_elevation_clicked(self, sender, e):
+        if self._preview_room is None:
+            return
+        cfg, _geom = self._ensure_preview_config(self._preview_room)
+        cfg.toggle_elevation_marker()
+        self._sync_cuts_summary(self._preview_room)
+        self._redraw_room_preview()
+        self._update_mockup()
+
+    def add_section_toggled(self, sender, e):
+        if getattr(self, '_initializing', False):
+            return
+        self._set_section_draw_mode(bool(self.btn_add_section.IsChecked))
+        self._redraw_room_preview()
+
+    def reset_preview_clicked(self, sender, e):
+        if self._preview_room is None:
+            return
+        cfg, _geom = self._ensure_preview_config(self._preview_room)
+        cfg.reset_all(self._get_offset())
+        self._set_section_draw_mode(False)
+        self._sync_cuts_summary(self._preview_room)
+        self._fit_preview_viewport(cfg)
+        self._redraw_room_preview()
+        self._update_mockup()
+
+    def _handle_esc_key(self, sender, args):
+        """Handle Esc (exit draw mode or close), Backspace (flip section),
+        and Delete (remove section). Never intercepts Backspace/Delete while
+        a TextBox has keyboard focus."""
+        try:
+            key = args.Key
+            if key == Key.Escape:
+                if self._section_draw_mode or self._drag_state is not None:
+                    self._drag_state = None
+                    self._set_section_draw_mode(False)
+                    self._redraw_room_preview()
+                    args.Handled = True
+                    return
+                self.Close()
+                return
+
+            if not self._preview_open or self._preview_room is None:
+                return
+            focused = Keyboard.FocusedElement
+            if isinstance(focused, TextBox):
+                return
+            cfg = self._preview_configs.get(self._preview_room.RoomId)
+            if cfg is None or cfg.active_section_id is None:
+                return
+
+            if key == Key.Back:
+                sec = cfg.get_section(cfg.active_section_id)
+                if sec is not None:
+                    flip_section(sec)
+                    self._redraw_room_preview()
+                    args.Handled = True
+            elif key == Key.Delete:
+                if cfg.remove_section(cfg.active_section_id):
+                    self._sync_cuts_summary(self._preview_room)
+                    self._redraw_room_preview()
+                    self._update_mockup()
+                    args.Handled = True
+        except Exception:
+            pass
+
+    # ── Canvas drawing helpers ────────────────────────
+    @staticmethod
+    def _brush(r, g, b, a=255):
+        return SolidColorBrush(Color.FromArgb(a, r, g, b))
+
+    def _add_line(self, canvas, p1, p2, brush, thickness=1.0, dashed=False):
+        ln = Line()
+        ln.X1, ln.Y1 = float(p1[0]), float(p1[1])
+        ln.X2, ln.Y2 = float(p2[0]), float(p2[1])
+        ln.Stroke = brush
+        ln.StrokeThickness = float(thickness)
+        ln.IsHitTestVisible = False
+        if dashed:
+            dashes = DoubleCollection()
+            dashes.Add(4.0)
+            dashes.Add(3.0)
+            ln.StrokeDashArray = dashes
+        canvas.Children.Add(ln)
+        return ln
+
+    def _add_handle_dot(self, canvas, cx, cy, fill_brush, stroke_brush, radius=4.5):
+        el = Ellipse()
+        el.Width = radius * 2.0
+        el.Height = radius * 2.0
+        el.Fill = fill_brush
+        el.Stroke = stroke_brush
+        el.StrokeThickness = 1.5
+        el.IsHitTestVisible = False
+        Canvas.SetLeft(el, cx - radius)
+        Canvas.SetTop(el, cy - radius)
+        canvas.Children.Add(el)
+
+    def _add_dim_badge(self, canvas, text, cx, cy, fg_brush):
+        bd = Border()
+        bd.Background = self._brush(0xFF, 0xFF, 0xFF, 230)
+        bd.BorderBrush = self._brush(0xD4, 0xD4, 0xD8)
+        bd.BorderThickness = Thickness(0.8)
+        bd.CornerRadius = CornerRadius(3)
+        bd.Padding = Thickness(3, 0, 3, 0)
+        bd.IsHitTestVisible = False
+        tb = TextBlock()
+        tb.Text = text
+        tb.FontSize = 9.5
+        tb.FontWeight = FontWeights.SemiBold
+        tb.Foreground = fg_brush
+        bd.Child = tb
+        Canvas.SetLeft(bd, cx)
+        Canvas.SetTop(bd, cy)
+        canvas.Children.Add(bd)
+
+    def _redraw_room_preview(self):
+        """Render architectural plan context, Crop box, Elevation marker & cuts,
+        and Section cuts onto ``room_preview_canvas``."""
+        canvas = getattr(self, 'room_preview_canvas', None)
+        if canvas is None or not self._preview_open or self._preview_room is None:
+            return
+        canvas.Children.Clear()
+        cfg, geom = self._ensure_preview_config(self._preview_room)
+        vp = self._preview_viewport
+        cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
+        ch = float(getattr(canvas, 'ActualHeight', 0.0) or 0.0)
+        if cw > 20.0 and ch > 20.0:
+            vp.canvas_w = cw
+            vp.canvas_h = ch
+
+        # Layer 1: Architectural background (room polygon, walls, columns, doors, windows)
+        room_fill = self._brush(0xF1, 0xF5, 0xF9, 170)
+        room_stroke = self._brush(0x94, 0xA3, 0xB8)
+        for loop in geom.get('room_loops') or ():
+            pg = Polygon()
+            pts = PointCollection()
+            for wx, wy in loop:
+                px, py = vp.world_to_canvas(wx, wy)
+                pts.Add(Point(px, py))
+            pg.Points = pts
+            pg.Fill = room_fill
+            pg.Stroke = room_stroke
+            pg.StrokeThickness = 1.0
+            pg.IsHitTestVisible = False
+            canvas.Children.Add(pg)
+        if not geom.get('room_loops'):
+            rx0, ry0, rx1, ry1 = cfg.room_bbox
+            bl = vp.world_to_canvas(rx0, ry0)
+            tr = vp.world_to_canvas(rx1, ry1)
+            rect = Rectangle()
+            rect.Width = max(tr[0] - bl[0], 1.0)
+            rect.Height = max(bl[1] - tr[1], 1.0)
+            rect.Fill = room_fill
+            rect.Stroke = room_stroke
+            rect.StrokeThickness = 1.0
+            rect.IsHitTestVisible = False
+            Canvas.SetLeft(rect, bl[0])
+            Canvas.SetTop(rect, tr[1])
+            canvas.Children.Add(rect)
+
+        # Walls
+        wall_brush = self._brush(0x52, 0x52, 0x5B)
+        for p0, p1, thick in geom.get('walls') or ():
+            c0 = vp.world_to_canvas(p0[0], p0[1])
+            c1 = vp.world_to_canvas(p1[0], p1[1])
+            self._add_line(canvas, c0, c1, wall_brush, max(thick * vp.scale, 2.0))
+
+        # Columns
+        col_fill = self._brush(0x3F, 0x3F, 0x46)
+        for cx0, cy0, cx1, cy1 in geom.get('columns') or ():
+            bl = vp.world_to_canvas(cx0, cy0)
+            tr = vp.world_to_canvas(cx1, cy1)
+            rc = Rectangle()
+            rc.Width = max(tr[0] - bl[0], 3.0)
+            rc.Height = max(bl[1] - tr[1], 3.0)
+            rc.Fill = col_fill
+            rc.IsHitTestVisible = False
+            Canvas.SetLeft(rc, bl[0])
+            Canvas.SetTop(rc, tr[1])
+            canvas.Children.Add(rc)
+
+        # Doors with swing arc
+        door_brush = self._brush(0xA1, 0x62, 0x07)
+        for d in geom.get('doors') or ():
+            cx, cy = d['center']
+            w = float(d['width'])
+            hx, hy = d['hand']
+            fx, fy = d['facing']
+            hlen = math.hypot(hx, hy) or 1.0
+            flen = math.hypot(fx, fy) or 1.0
+            hx, hy = hx / hlen, hy / hlen
+            fx, fy = fx / flen, fy / flen
+            hinge_w = (cx - hx * w * 0.5, cy - hy * w * 0.5)
+            open_w = (hinge_w[0] + fx * w, hinge_w[1] + fy * w)
+            strike_w = (cx + hx * w * 0.5, cy + hy * w * 0.5)
+            hinge_c = vp.world_to_canvas(hinge_w[0], hinge_w[1])
+            open_c = vp.world_to_canvas(open_w[0], open_w[1])
+            strike_c = vp.world_to_canvas(strike_w[0], strike_w[1])
+            self._add_line(canvas, hinge_c, open_c, door_brush, 1.3)
+            # Clean polyline arc (9 segments) avoids System.Windows.Size import quirks
+            arc_pts = PointCollection()
+            ang0 = math.atan2(hy, hx)
+            ang1 = math.atan2(fy, fx)
+            diff = ang1 - ang0
+            while diff > math.pi:
+                diff -= 2.0 * math.pi
+            while diff < -math.pi:
+                diff += 2.0 * math.pi
+            for step in range(9):
+                a = ang0 + diff * (step / 8.0)
+                wx = hinge_w[0] + math.cos(a) * w
+                wy = hinge_w[1] + math.sin(a) * w
+                px, py = vp.world_to_canvas(wx, wy)
+                arc_pts.Add(Point(px, py))
+            pl = Polyline()
+            pl.Points = arc_pts
+            pl.Stroke = door_brush
+            pl.StrokeThickness = 1.0
+            pl.IsHitTestVisible = False
+            canvas.Children.Add(pl)
+
+        # Windows
+        win_brush = self._brush(0x02, 0x84, 0xC7)
+        for win in geom.get('windows') or ():
+            cx, cy = win['center']
+            w = float(win['width'])
+            hx, hy = win['hand']
+            hlen = math.hypot(hx, hy) or 1.0
+            hx, hy = hx / hlen, hy / hlen
+            p1 = vp.world_to_canvas(cx - hx * w * 0.5, cy - hy * w * 0.5)
+            p2 = vp.world_to_canvas(cx + hx * w * 0.5, cy + hy * w * 0.5)
+            self._add_line(canvas, p1, p2, win_brush, 3.0)
+
+        # Layer 2: Crop View rectangle (orange-gray) + 4 edge handles
+        x0, y0, x1, y1 = cfg.crop_rect
+        c_bl = vp.world_to_canvas(x0, y0)
+        c_tr = vp.world_to_canvas(x1, y1)
+        crop_w = max(c_tr[0] - c_bl[0], 1.0)
+        crop_h = max(c_bl[1] - c_tr[1], 1.0)
+        crop_stroke = self._brush(0xC2, 0x41, 0x0C, 200)
+        crop_rect_el = Rectangle()
+        crop_rect_el.Width = crop_w
+        crop_rect_el.Height = crop_h
+        crop_rect_el.Stroke = crop_stroke
+        crop_rect_el.StrokeThickness = 1.5
+        dashes = DoubleCollection()
+        dashes.Add(5.0)
+        dashes.Add(3.0)
+        crop_rect_el.StrokeDashArray = dashes
+        crop_rect_el.IsHitTestVisible = False
+        Canvas.SetLeft(crop_rect_el, c_bl[0])
+        Canvas.SetTop(crop_rect_el, c_tr[1])
+        canvas.Children.Add(crop_rect_el)
+
+        white_brush = self._brush(0xFF, 0xFF, 0xFF)
+        mid_x_px = (c_bl[0] + c_tr[0]) * 0.5
+        mid_y_px = (c_tr[1] + c_bl[1]) * 0.5
+        for hx, hy in (
+            (c_bl[0], mid_y_px),
+            (c_tr[0], mid_y_px),
+            (mid_x_px, c_tr[1]),
+            (mid_x_px, c_bl[1]),
+        ):
+            self._add_handle_dot(canvas, hx, hy, white_brush, crop_stroke, 4.0)
+
+        cw_mm = int(round((x1 - x0) * MM_PER_FT))
+        ch_mm = int(round((y1 - y0) * MM_PER_FT))
+        self._add_dim_badge(canvas, "Crop {}x{} mm".format(cw_mm, ch_mm),
+                            c_bl[0] + 4, c_tr[1] - 18, crop_stroke)
+
+        # Layer 3: Interior Elevations (#0078D4 blue)
+        blue_main = self._brush(0x00, 0x78, 0xD4)
+        blue_faint = self._brush(0x00, 0x78, 0xD4, 85)
+        if cfg.elevations_enabled:
+            for dcfg in cfg.enabled_elevation_dirs():
+                is_active = (dcfg.direction == cfg.active_elevation)
+                eg = compute_elevation_2d_geometry(cfg.marker_center, dcfg)
+                cp1 = vp.world_to_canvas(*eg['cut_p1'])
+                cp2 = vp.world_to_canvas(*eg['cut_p2'])
+                if not is_active:
+                    self._add_line(canvas, cp1, cp2, blue_faint, 1.1)
+                else:
+                    fp1 = vp.world_to_canvas(*eg['far_p1'])
+                    fp2 = vp.world_to_canvas(*eg['far_p2'])
+                    fmid = vp.world_to_canvas(*eg['far_mid'])
+                    self._add_line(canvas, cp1, cp2, blue_main, 2.2)
+                    self._add_line(canvas, fp1, fp2, blue_main, 1.2, dashed=True)
+                    self._add_line(canvas, cp1, fp1, blue_faint, 1.0, dashed=True)
+                    self._add_line(canvas, cp2, fp2, blue_faint, 1.0, dashed=True)
+                    self._add_handle_dot(canvas, cp1[0], cp1[1], white_brush, blue_main, 5.0)
+                    self._add_handle_dot(canvas, cp2[0], cp2[1], white_brush, blue_main, 5.0)
+                    self._add_handle_dot(canvas, fmid[0], fmid[1], blue_main, white_brush, 4.5)
+                    w_mm = int(round(eg['width_ft'] * MM_PER_FT))
+                    f_mm = int(round(eg['far_clip_ft'] * MM_PER_FT))
+                    self._add_dim_badge(
+                        canvas,
+                        "{}: W {} / D {} mm".format(dcfg.direction, w_mm, f_mm),
+                        fmid[0] + 6, fmid[1] - 10, blue_main,
+                    )
+
+            # Fixed center marker circle + 4 directional arrows + 4 checkboxes
+            mcx, mcy = vp.world_to_canvas(*cfg.marker_center)
+            self._add_handle_dot(canvas, mcx, mcy, white_brush, blue_main, 10.0)
+            ui_pos = elevation_marker_ui_positions(mcx, mcy)
+            arrow_dirs = {'N': (0, -1), 'E': (1, 0), 'S': (0, 1), 'W': (-1, 0)}
+            for d in ELEV_DIRS:
+                dcfg = cfg.elevations[d]
+                ax, ay = ui_pos[d]['arrow']
+                bx, by = ui_pos[d]['checkbox']
+                ux, uy = arrow_dirs[d]
+                px, py = -uy, ux
+                tri = Polygon()
+                tpts = PointCollection()
+                tpts.Add(Point(ax + ux * 6.0, ay + uy * 6.0))
+                tpts.Add(Point(ax - ux * 4.0 + px * 5.0, ay - uy * 4.0 + py * 5.0))
+                tpts.Add(Point(ax - ux * 4.0 - px * 5.0, ay - uy * 4.0 - py * 5.0))
+                tri.Points = tpts
+                if dcfg.enabled and d == cfg.active_elevation:
+                    tri.Fill = blue_main
+                elif dcfg.enabled:
+                    tri.Fill = self._brush(0x00, 0x78, 0xD4, 150)
+                else:
+                    tri.Fill = white_brush
+                tri.Stroke = blue_main
+                tri.StrokeThickness = 1.2
+                tri.IsHitTestVisible = False
+                canvas.Children.Add(tri)
+
+                # Small checkbox square beside arrow
+                cb_box = Rectangle()
+                cb_box.Width = 11.0
+                cb_box.Height = 11.0
+                cb_box.RadiusX = 2.0
+                cb_box.RadiusY = 2.0
+                cb_box.Fill = blue_main if dcfg.enabled else white_brush
+                cb_box.Stroke = blue_main
+                cb_box.StrokeThickness = 1.1
+                cb_box.IsHitTestVisible = False
+                Canvas.SetLeft(cb_box, bx - 5.5)
+                Canvas.SetTop(cb_box, by - 5.5)
+                canvas.Children.Add(cb_box)
+                if dcfg.enabled:
+                    self._add_line(canvas, (bx - 3.0, by + 0.2), (bx - 0.8, by + 2.8), white_brush, 1.4)
+                    self._add_line(canvas, (bx - 0.8, by + 2.8), (bx + 3.2, by - 2.6), white_brush, 1.4)
+
+        # Layer 4: Sections (#16A34A green)
+        green_main = self._brush(0x16, 0xA3, 0x4A)
+        green_faint = self._brush(0x16, 0xA3, 0x4A, 110)
+        for sec in cfg.sections:
+            try:
+                sg_geom = section_2d_geometry(sec)
+            except ValueError:
+                continue
+            is_active = (sec.id == cfg.active_section_id)
+            p1c = vp.world_to_canvas(*sg_geom['p1'])
+            p2c = vp.world_to_canvas(*sg_geom['p2'])
+            mid_c = vp.world_to_canvas(*sg_geom['mid'])
+            look_x, look_y = sg_geom['look']
+            tip_c = vp.world_to_canvas(
+                sg_geom['mid'][0] + look_x * (18.0 / vp.scale),
+                sg_geom['mid'][1] + look_y * (18.0 / vp.scale),
+            )
+            self._add_line(canvas, p1c, p2c, green_main if is_active else green_faint,
+                           2.4 if is_active else 1.6)
+            # Viewing direction indicator arrow from section midpoint
+            self._add_line(canvas, mid_c, tip_c, green_main, 1.6)
+            self._add_handle_dot(canvas, tip_c[0], tip_c[1], green_main, white_brush, 3.2)
+
+            if is_active:
+                fp1 = vp.world_to_canvas(*sg_geom['far_p1'])
+                fp2 = vp.world_to_canvas(*sg_geom['far_p2'])
+                fmid = vp.world_to_canvas(*sg_geom['far_mid'])
+                self._add_line(canvas, fp1, fp2, green_main, 1.2, dashed=True)
+                self._add_line(canvas, p1c, fp1, green_faint, 1.0, dashed=True)
+                self._add_line(canvas, p2c, fp2, green_faint, 1.0, dashed=True)
+                self._add_handle_dot(canvas, p1c[0], p1c[1], white_brush, green_main, 5.0)
+                self._add_handle_dot(canvas, p2c[0], p2c[1], white_brush, green_main, 5.0)
+                self._add_handle_dot(canvas, fmid[0], fmid[1], green_main, white_brush, 4.5)
+                s_w_mm = int(round(sg_geom['length'] * MM_PER_FT))
+                s_f_mm = int(round(sg_geom['far_clip_ft'] * MM_PER_FT))
+                self._add_dim_badge(
+                    canvas,
+                    "S{}: W {} / D {} mm".format(sec.id, s_w_mm, s_f_mm),
+                    fmid[0] + 6, fmid[1] - 10, green_main,
+                )
+
+        # Live ghost section while dragging in +Section mode
+        if self._temp_section_pts is not None:
+            gp1, gp2 = self._temp_section_pts
+            c1 = vp.world_to_canvas(*gp1)
+            c2 = vp.world_to_canvas(*gp2)
+            self._add_line(canvas, c1, c2, green_main, 2.0, dashed=True)
+
+    # ── Canvas mouse handlers ─────────────────────────
+    def preview_size_changed(self, sender, e):
+        if self._preview_open and self._preview_room is not None:
+            cfg = self._preview_configs.get(self._preview_room.RoomId)
+            if cfg is not None:
+                self._fit_preview_viewport(cfg)
+                self._redraw_room_preview()
+
+    def preview_any_mouse_down(self, sender, e):
+        if e.ChangedButton == MouseButton.Middle:
+            pos = e.GetPosition(self.room_preview_canvas)
+            self._pan_state = (float(pos.X), float(pos.Y))
+            try:
+                self.room_preview_canvas.CaptureMouse()
+            except Exception:
+                pass
+            e.Handled = True
+
+    def preview_any_mouse_up(self, sender, e):
+        if e.ChangedButton == MouseButton.Middle and self._pan_state is not None:
+            self._pan_state = None
+            try:
+                self.room_preview_canvas.ReleaseMouseCapture()
+            except Exception:
+                pass
+            e.Handled = True
+
+    def preview_mouse_wheel(self, sender, e):
+        if not self._preview_open or self._preview_room is None:
+            return
+        pos = e.GetPosition(self.room_preview_canvas)
+        factor = 1.15 if e.Delta > 0 else (1.0 / 1.15)
+        self._preview_viewport.zoom_at(float(pos.X), float(pos.Y), factor)
+        self._redraw_room_preview()
+        e.Handled = True
+
+    def preview_mouse_down(self, sender, e):
+        if not self._preview_open or self._preview_room is None:
+            return
+        try:
+            self.room_preview_canvas.Focus()
+        except Exception:
+            pass
+        pos = e.GetPosition(self.room_preview_canvas)
+        mx, my = float(pos.X), float(pos.Y)
+        cfg, _geom = self._ensure_preview_config(self._preview_room)
+        wpt = self._preview_viewport.canvas_to_world(mx, my)
+
+        if self._section_draw_mode:
+            self._temp_section_pts = (wpt, wpt)
+            self._drag_state = {'kind': 'draw_section', 'p1': wpt}
+            try:
+                self.room_preview_canvas.CaptureMouse()
+            except Exception:
+                pass
+            e.Handled = True
+            return
+
+        hit = hit_test_preview(cfg, self._preview_viewport, mx, my)
+        if hit is None:
+            return
+        kind = hit['kind']
+        if kind == 'elev_checkbox':
+            cfg.toggle_elevation_direction(hit['dir'])
+            self._sync_cuts_summary(self._preview_room)
+            self._redraw_room_preview()
+            self._update_mockup()
+            e.Handled = True
+            return
+        if kind == 'elev_arrow' or kind == 'elev_line':
+            cfg.active_elevation = hit['dir']
+            if cfg.elevations[hit['dir']].enabled:
+                cfg.elevations_enabled = True
+            self._redraw_room_preview()
+            e.Handled = True
+            return
+        if kind == 'section_body':
+            cfg.active_section_id = hit['sec_id']
+            self._drag_state = {'kind': 'section_body', 'sec_id': hit['sec_id'], 'last_wpt': wpt}
+            try:
+                self.room_preview_canvas.CaptureMouse()
+            except Exception:
+                pass
+            self._redraw_room_preview()
+            e.Handled = True
+            return
+
+        self._drag_state = dict(hit)
+        self._drag_state['last_wpt'] = wpt
+        try:
+            self.room_preview_canvas.CaptureMouse()
+        except Exception:
+            pass
+        e.Handled = True
+
+    def preview_mouse_move(self, sender, e):
+        if not self._preview_open or self._preview_room is None:
+            return
+        pos = e.GetPosition(self.room_preview_canvas)
+        mx, my = float(pos.X), float(pos.Y)
+
+        if self._pan_state is not None:
+            dx = mx - self._pan_state[0]
+            dy = my - self._pan_state[1]
+            self._pan_state = (mx, my)
+            self._preview_viewport.pan_by_pixels(dx, dy)
+            self._redraw_room_preview()
+            return
+
+        if self._drag_state is None:
+            return
+        cfg, _geom = self._ensure_preview_config(self._preview_room)
+        wpt = self._preview_viewport.canvas_to_world(mx, my)
+        kind = self._drag_state['kind']
+
+        if kind == 'draw_section':
+            shift = bool(Keyboard.Modifiers & ModifierKeys.Shift)
+            snapped = snap_orthogonal(self._drag_state['p1'], wpt, angle_tol_deg=5.0, free=shift)
+            self._temp_section_pts = (self._drag_state['p1'], snapped)
+            self._redraw_room_preview()
+        elif kind == 'crop_edge':
+            edge = self._drag_state['edge']
+            val = wpt[0] if edge in ('min_x', 'max_x') else wpt[1]
+            cfg.update_crop_edge(edge, val)
+            self._redraw_room_preview()
+            self._update_mockup()
+        elif kind == 'elev_handle':
+            cfg.update_elevation_handle(self._drag_state['dir'], self._drag_state['handle'], wpt)
+            self._redraw_room_preview()
+            self._update_mockup()
+        elif kind == 'section_handle':
+            cfg.update_section_handle(self._drag_state['sec_id'], self._drag_state['handle'], world_pt=wpt)
+            self._redraw_room_preview()
+            self._update_mockup()
+        elif kind == 'section_body':
+            last = self._drag_state['last_wpt']
+            dx, dy = wpt[0] - last[0], wpt[1] - last[1]
+            self._drag_state['last_wpt'] = wpt
+            cfg.update_section_handle(self._drag_state['sec_id'], 'body', delta=(dx, dy))
+            self._redraw_room_preview()
+
+    def preview_mouse_up(self, sender, e):
+        if self._drag_state is None:
+            return
+        drag = self._drag_state
+        self._drag_state = None
+        try:
+            self.room_preview_canvas.ReleaseMouseCapture()
+        except Exception:
+            pass
+        if drag['kind'] == 'draw_section' and self._temp_section_pts is not None:
+            p1, p2 = self._temp_section_pts
+            self._temp_section_pts = None
+            cfg, _geom = self._ensure_preview_config(self._preview_room)
+            sec = cfg.add_section(p1, p2)
+            if sec is not None:
+                self._sync_cuts_summary(self._preview_room)
+                self._update_mockup()
+            self._set_section_draw_mode(False)
+            self._redraw_room_preview()
+            e.Handled = True
 
     def _get_preview_room(self):
         """Get the room item to use for the layout preview."""
@@ -435,6 +1140,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
             t_id = self._rcp_template_map[template_name]
         elif hasattr(self, '_elev_template_map') and template_name in self._elev_template_map:
             t_id = self._elev_template_map[template_name]
+        elif hasattr(self, '_section_template_map') and template_name in self._section_template_map:
+            t_id = self._section_template_map[template_name]
             
         if t_id:
             try:
@@ -687,6 +1394,25 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
         w_room, h_room = self._get_room_dimensions(room_item)
         offset = self._get_offset()
+        preview_cfg = self._preview_configs.get(room_item.RoomId) if hasattr(self, '_preview_configs') else None
+        if preview_cfg is not None:
+            cx0, cy0, cx1, cy1 = preview_cfg.crop_rect
+            crop_w = max(cx1 - cx0, 1.0)
+            crop_h = max(cy1 - cy0, 1.0)
+            z_min, z_max = resolve_z_bounds(
+                preview_cfg.room_z[0], preview_cfg.room_z[1], offset,
+                self._try_optional_offset(self.txt_top_offset),
+                self._try_optional_offset(self.txt_bottom_offset),
+            )
+        else:
+            crop_w = w_room + 2.0 * offset
+            crop_h = h_room + 2.0 * offset
+            z_min, z_max = resolve_z_bounds(
+                0.0, 10.0, offset,
+                self._try_optional_offset(self.txt_top_offset),
+                self._try_optional_offset(self.txt_bottom_offset),
+            )
+        detail_h_ft = max(z_max - z_min, 1.0)
 
         # 3. Check enabled view types and lookup templates
         do_floor = bool(self.chk_floor_plan.IsChecked)
@@ -696,24 +1422,25 @@ class CreateRoomPlanWindow(T3WPFWindow):
         plan_template = str(self.cmb_plan_template.SelectedItem) if self.cmb_plan_template.SelectedItem else "<None>"
         rcp_template = str(self.cmb_rcp_template.SelectedItem) if self.cmb_rcp_template.SelectedItem else "<None>"
         elev_template = str(self.cmb_elev_template.SelectedItem) if self.cmb_elev_template.SelectedItem else "<None>"
+        sec_template = str(self.cmb_section_template.SelectedItem) if getattr(self, 'cmb_section_template', None) and self.cmb_section_template.SelectedItem else "<None>"
 
         plan_scale = self._get_template_scale(plan_template)
         rcp_scale = self._get_template_scale(rcp_template)
         elev_scale = self._get_template_scale(elev_template)
+        sec_scale = self._get_template_scale(sec_template)
 
         # 4. Viewport sizes on paper (feet)
-        w_floor_paper = (w_room + 2.0 * offset) / plan_scale
-        h_floor_paper = (h_room + 2.0 * offset) / plan_scale
+        w_floor_paper = crop_w / plan_scale
+        h_floor_paper = crop_h / plan_scale
 
-        w_rcp_paper = (w_room + 2.0 * offset) / rcp_scale
-        h_rcp_paper = (h_room + 2.0 * offset) / rcp_scale
+        w_rcp_paper = crop_w / rcp_scale
+        h_rcp_paper = crop_h / rcp_scale
 
-        h_elev_paper = 10.0 / elev_scale
+        h_elev_paper = detail_h_ft / elev_scale
         w_elev_s_n_paper = (w_room + 2.0 * offset) / elev_scale
         w_elev_w_e_paper = (h_room + 2.0 * offset) / elev_scale
 
         # 5. Real sheet size from the selected title block + usable area
-        #    (same helpers the actual placement uses, so preview == result)
         w_sheet, h_sheet = self._get_preview_sheet_size()
         strip_side, strip_ft = self._get_strip_config()
         usable = self._usable_rect(0.0, 0.0, w_sheet, h_sheet,
@@ -729,6 +1456,9 @@ class CreateRoomPlanWindow(T3WPFWindow):
         color_elev_bg = Color.FromRgb(0xFF, 0xFB, 0xEB)
         color_elev_border = Color.FromRgb(0xD9, 0x77, 0x06)
 
+        color_sec_bg = Color.FromRgb(0xF0, 0xFD, 0xF4)
+        color_sec_border = Color.FromRgb(0x16, 0xA3, 0x4A)
+
         plan_views = []
         if do_floor:
             plan_views.append(("Floor Plan", w_floor_paper, h_floor_paper,
@@ -736,20 +1466,37 @@ class CreateRoomPlanWindow(T3WPFWindow):
         if do_ceiling:
             plan_views.append(("Ceiling Plan", w_rcp_paper, h_rcp_paper,
                                color_rcp_bg, color_rcp_border))
-        elev_specs = [
-            ("Elevation 1", w_elev_s_n_paper, h_elev_paper),
-            ("Elevation 2", w_elev_w_e_paper, h_elev_paper),
-            ("Elevation 3", w_elev_s_n_paper, h_elev_paper),
-            ("Elevation 4", w_elev_w_e_paper, h_elev_paper),
-        ]
+
+        detail_specs = []
+        if do_elevations:
+            if preview_cfg is not None:
+                for dcfg in preview_cfg.enabled_elevation_dirs():
+                    wp = (dcfg.left_extent_ft + dcfg.right_extent_ft) / elev_scale
+                    detail_specs.append(("Elev {}".format(dcfg.direction), wp, h_elev_paper,
+                                         color_elev_bg, color_elev_border))
+            else:
+                detail_specs.extend([
+                    ("Elevation 1", w_elev_s_n_paper, h_elev_paper, color_elev_bg, color_elev_border),
+                    ("Elevation 2", w_elev_w_e_paper, h_elev_paper, color_elev_bg, color_elev_border),
+                    ("Elevation 3", w_elev_s_n_paper, h_elev_paper, color_elev_bg, color_elev_border),
+                    ("Elevation 4", w_elev_w_e_paper, h_elev_paper, color_elev_bg, color_elev_border),
+                ])
+        if preview_cfg is not None:
+            for idx, sec in enumerate(preview_cfg.sections, 1):
+                try:
+                    sw = math.hypot(sec.p2[0] - sec.p1[0], sec.p2[1] - sec.p1[1])
+                except Exception:
+                    sw = w_room
+                detail_specs.append(("Section {}".format(idx), sw / sec_scale, detail_h_ft / sec_scale,
+                                     color_sec_bg, color_sec_border))
 
         # 6. Draw Combined Canvas (one sheet per room)
         if bool(self.rdo_layout_combined.IsChecked):
             scale_px = self._setup_sheet_canvas(
                 self.CombinedSheetMockup, self.combined_canvas,
                 w_sheet, h_sheet, 580.0, 380.0, strip_side, strip_ft)
-            plan_centers, elev_centers = self._slot_centers(
-                usable, len(plan_views), True)
+            plan_centers, detail_centers = self._slot_centers(
+                usable, len(plan_views), True, detail_count=len(detail_specs))
             num = 1
             for spec, center in zip(plan_views, plan_centers):
                 title, wp, hp, bg, bcol = spec
@@ -758,16 +1505,15 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     self.combined_canvas, title, str(num), wp, hp, cx, cy,
                     h_sheet, scale_px, fits, bg, bcol)
                 num += 1
-            if do_elevations:
-                for spec, center in zip(elev_specs, elev_centers):
-                    title, wp, hp = spec
-                    cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
-                    self._draw_viewport_to_canvas(
-                        self.combined_canvas, title, str(num), wp, hp, cx, cy,
-                        h_sheet, scale_px, fits, color_elev_bg, color_elev_border)
-                    num += 1
+            for spec, center in zip(detail_specs, detail_centers):
+                title, wp, hp, bg, bcol = spec
+                cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
+                self._draw_viewport_to_canvas(
+                    self.combined_canvas, title, str(num), wp, hp, cx, cy,
+                    h_sheet, scale_px, fits, bg, bcol)
+                num += 1
 
-        # 7. Draw Separate Canvases (plans sheet + elevations sheet)
+        # 7. Draw Separate Canvases (plans sheet + elevations/sections sheet)
         else:
             if plan_views:
                 scale_px = self._setup_sheet_canvas(
@@ -783,19 +1529,43 @@ class CreateRoomPlanWindow(T3WPFWindow):
                         self.plans_canvas, title, str(num), wp, hp, cx, cy,
                         h_sheet, scale_px, fits, bg, bcol)
                     num += 1
-            if do_elevations:
+            if detail_specs:
                 scale_px = self._setup_sheet_canvas(
                     self.ElevationsSheetMockup, self.elevations_canvas,
                     w_sheet, h_sheet, 300.0, 200.0, strip_side, strip_ft)
-                _unused, elev_centers = self._slot_centers(usable, 0, False)
+                _unused, detail_centers = self._slot_centers(
+                    usable, 0, False, detail_count=len(detail_specs))
                 num = 1
-                for spec, center in zip(elev_specs, elev_centers):
-                    title, wp, hp = spec
+                for spec, center in zip(detail_specs, detail_centers):
+                    title, wp, hp, bg, bcol = spec
                     cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
                     self._draw_viewport_to_canvas(
                         self.elevations_canvas, title, str(num), wp, hp, cx, cy,
-                        h_sheet, scale_px, fits, color_elev_bg, color_elev_border)
+                        h_sheet, scale_px, fits, bg, bcol)
                     num += 1
+
+    def _try_optional_offset(self, textbox):
+        """Non-raising optional offset read for live mockup preview."""
+        try:
+            text = (textbox.Text or "").strip() if textbox is not None else ""
+            if not text:
+                return None
+            return self._unit.parse(text)
+        except Exception:
+            return None
+
+    def _parse_optional_offset(self, textbox, label):
+        """Strict optional offset parse (empty -> None)."""
+        text = (textbox.Text or "").strip() if textbox is not None else ""
+        if not text:
+            return None
+        try:
+            val = self._unit.parse(text)
+        except ValueError as ex:
+            raise ValueError("{}: {}".format(label, ex))
+        if not math.isfinite(val):
+            raise ValueError("{} must be a finite number.".format(label))
+        return val
 
     def open_sheet_clicked(self, sender, e):
         """Activate the selected generated sheet in Revit."""
@@ -943,7 +1713,11 @@ class CreateRoomPlanWindow(T3WPFWindow):
         do_elevations = bool(self.chk_elevations.IsChecked)
         do_layout     = bool(self.chk_layout_on_sheet.IsChecked)
 
-        if not do_floor and not do_ceiling and not do_elevations:
+        has_any_sections = any(
+            bool(self._preview_configs.get(r.RoomId) and self._preview_configs[r.RoomId].sections)
+            for r in selected_rooms
+        )
+        if not do_floor and not do_ceiling and not do_elevations and not has_any_sections:
             TaskDialog.Show("Create Room Plan", "Please select at least one view type.")
             return None
 
@@ -951,7 +1725,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
         for enabled, type_id, label in (
                 (do_floor, self._floor_plan_type_id, "Floor Plan"),
                 (do_ceiling, self._ceiling_plan_type_id, "Ceiling Plan"),
-                (do_elevations, self._elevation_type_id, "Elevation")):
+                (do_elevations, self._elevation_type_id, "Elevation"),
+                (has_any_sections, self._section_type_id, "Section")):
             if enabled and type_id is None:
                 missing.append(label)
         tb_name = self.cmb_titleblock.SelectedItem
@@ -967,6 +1742,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 raise ValueError("Crop offset: {}".format(ex))
             if not math.isfinite(offset_ft) or offset_ft < 0:
                 raise ValueError("Crop offset must be zero or more.")
+            top_offset_ft = self._parse_optional_offset(self.txt_top_offset, "Top offset")
+            bottom_offset_ft = self._parse_optional_offset(self.txt_bottom_offset, "Bottom offset")
             if do_floor:
                 for item in selected_rooms:
                     qty = int(item.GenQty)
@@ -986,10 +1763,15 @@ class CreateRoomPlanWindow(T3WPFWindow):
             'floor_type_id': self._floor_plan_type_id,
             'ceiling_type_id': self._ceiling_plan_type_id,
             'elevation_type_id': self._elevation_type_id,
+            'section_type_id': self._section_type_id,
             'floor_template_id': template_id(self.cmb_plan_template, self._plan_template_map),
             'ceiling_template_id': template_id(self.cmb_rcp_template, self._rcp_template_map),
             'elevation_template_id': template_id(self.cmb_elev_template, self._elev_template_map),
+            'section_template_id': template_id(self.cmb_section_template, self._section_template_map),
             'offset_ft': offset_ft,
+            'top_offset_ft': top_offset_ft,
+            'bottom_offset_ft': bottom_offset_ft,
+            'preview_configs': self._preview_configs,
             'cropbox_visible': bool(self.chk_cropbox_visible.IsChecked),
             'strip_side': strip_side, 'strip_ft': strip_ft,
         })
