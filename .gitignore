@@ -16,6 +16,10 @@ Export_Floors/
 *.000*.rvt
 *.000*.rfa
 
+# Local review & reference docs (not published to GitHub)
+REVIEW_SNAPSHOT.md
+T3LAB_TOOLS_CATALOG.md
+
 # OS / IDE clutter
 .DS_Store
 Thumbs.db

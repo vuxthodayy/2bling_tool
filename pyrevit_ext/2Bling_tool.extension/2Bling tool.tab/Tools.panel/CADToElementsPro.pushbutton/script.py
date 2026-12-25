@@ -7,7 +7,7 @@ __doc__ = "CAD to Elements Pro — Independent fork with upgraded geometry engin
 import os
 import sys
 
-# Ensure T3Lab_Pro.extension/lib (parent of t3pro) is on sys.path without touching T3Lab's GUI/Snippets
+# Ensure 2Bling_tool.extension/lib (parent of t3pro) is on sys.path without colliding with other extensions
 _cur = os.path.dirname(os.path.abspath(__file__))
 while _cur and not os.path.exists(os.path.join(_cur, 'lib', 't3pro')):
     _parent = os.path.dirname(_cur)

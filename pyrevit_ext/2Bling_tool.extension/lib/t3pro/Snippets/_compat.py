@@ -722,7 +722,7 @@ def get_log_path(filename):
     """
     import os
     here = os.path.dirname(os.path.abspath(__file__))
-    # _compat.py -> Snippets -> t3pro -> lib -> T3Lab_Pro.extension -> parent
+    # _compat.py -> Snippets -> t3pro -> lib -> 2Bling_tool.extension -> parent
     ext_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here))))
     candidates = [
         os.path.join(os.path.dirname(ext_root), "logs"),

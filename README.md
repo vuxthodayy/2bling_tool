@@ -1,23 +1,36 @@
-# 2Bling tool (CAD to Revit Workflow)
+# 2Bling tool
 
-pyRevit extension for **Revit 2026 (.NET 8, CPython 3)** — based on T3Lab (GPLv3).
+pyRevit extension for **Revit 2026 (.NET 8, CPython 3)** — GPLv3.
 
 Includes:
-- **CAD to Elements Pro** (upgraded geometry pairing, Wall Thickness Picker, Join Wall + GapLayerPicker, Doors placement + DoorPlacementPicker)
-- **Room to Object** (Finish Floor, 3D Model Text, Inward Finish Wall)
+- **CAD to Elements Pro** — 11 modes (`Walls` + `WallThicknessPicker` & `Join Wall`, `Doors` + `DoorPlacementPicker`, `Windows` + `WindowPlacementPicker`, `Floors`, `Ceilings`, `Rooms`, `Columns`, `Beams`, `Grids`, `Lines`, `MEP Runs`).
+- **Room to Object** — single Undo step (`Floor`, `3D Model Text`, `Finish Wall`, `Ceiling`, `Skirting` by Wall / Railing).
 
-## Setup on another PC
+## Install (any drive — works for multiple users)
 
-1. Clone this repository (e.g. to `E:\CAD_to_Revit_WF` or `C:\CAD_to_Revit_WF`):
+### Option 1: Git (recommended for updates)
+1. Install **Revit 2026**, **pyRevit 7.x**, and **Git for Windows**.
+2. Clone to any folder:
    ```powershell
-   git clone <YOUR_GITHUB_REPO_URL>
+   git clone https://github.com/vuxthodayy/2bling_tool.git "C:\2bling_tool"
    ```
-2. Register the pyRevit extension folder:
+3. Register the extension folder with pyRevit:
    ```powershell
-   pyrevit extensions paths add "<REPO_PATH>\pyrevit_ext"
+   pyrevit extensions paths add "C:\2bling_tool\pyrevit_ext"
    ```
-3. Restart Revit 2026 (do not use `pyRevit > Reload`).
+4. Open/restart Revit 2026 (or click **pyRevit → Reload**).
 
-## Daily sync
-- Before working: `git pull`
-- After finishing: `git add -A && git commit -m "update" && git push`
+### Option 2: Direct copy (no Git needed)
+Copy `pyrevit_ext\2Bling_tool.extension` directly into:
+```text
+%APPDATA%\pyRevit\Extensions\2Bling_tool.extension
+```
+pyRevit loads it automatically on startup.
+
+## Update
+```powershell
+git pull
+```
+Then restart Revit 2026 (or **pyRevit → Reload**).
+
+> Logs are written dynamically to `<parent_of_extension>\logs\` when writable, otherwise `%LOCALAPPDATA%\2Bling\logs\`.

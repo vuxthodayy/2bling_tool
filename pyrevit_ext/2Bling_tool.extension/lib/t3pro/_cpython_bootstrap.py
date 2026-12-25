@@ -537,7 +537,7 @@ def _own_names(lib):
 
 
 def claim_lib(lib_dir=None, modules=None, path=None):
-    """Put T3Lab_Pro's `lib` directory (parent of `t3pro`) on sys.path without
+    """Put 2Bling_tool's `lib` directory (parent of `t3pro`) on sys.path without
     touching T3Lab's `GUI`/`Snippets`/`Services` entries in sys.modules."""
     t3pro_dir = os.path.normcase(os.path.abspath(lib_dir or os.path.dirname(os.path.abspath(__file__))))
     lib_parent = os.path.normcase(os.path.abspath(os.path.dirname(t3pro_dir)))

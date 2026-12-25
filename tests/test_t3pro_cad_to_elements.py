@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Comprehensive unit test suite for T3Lab_Pro CAD to Elements fork."""
+"""Comprehensive unit test suite for 2Bling tool CAD to Elements."""
 import os
 import re
 import sys
 import unittest
 import xml.etree.ElementTree as ET
 
-EXT_ROOT = r"E:\CAD_to_Revit_WF\pyrevit_ext\T3Lab_Pro.extension"
+EXT_ROOT = os.path.normpath(
+    os.path.join(os.path.dirname(__file__), "..", "pyrevit_ext", "2Bling_tool.extension")
+)
 LIB_DIR = os.path.join(EXT_ROOT, "lib")
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)

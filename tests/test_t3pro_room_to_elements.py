@@ -8,7 +8,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 EXT_LIB = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "pyrevit_ext", "T3Lab_Pro.extension", "lib")
+    os.path.join(os.path.dirname(__file__), "..", "pyrevit_ext", "2Bling_tool.extension", "lib")
 )
 if EXT_LIB not in sys.path:
     sys.path.insert(0, EXT_LIB)
