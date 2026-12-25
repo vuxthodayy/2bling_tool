@@ -38,7 +38,12 @@ except Exception:
     _reload = None
 
 if _reload:
-    for _mod in ('t3pro.Snippets.sheetgen', 't3pro.GUI.SheetGenDialog'):
+    for _mod in (
+        't3pro.Snippets._sheetgen_preview',
+        't3pro.Snippets._sheetgen_layout',
+        't3pro.Snippets.sheetgen',
+        't3pro.GUI.SheetGenDialog',
+    ):
         if _mod in sys.modules:
             _reload(sys.modules[_mod])
 

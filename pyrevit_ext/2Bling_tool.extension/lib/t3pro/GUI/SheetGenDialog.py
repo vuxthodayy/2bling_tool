@@ -92,6 +92,19 @@ from t3pro.Snippets._sheetgen_preview import (
     ELEV_DIRS,
     MM_PER_FT,
 )
+from t3pro.Snippets._sheetgen_layout import (
+    DEFAULT_MARGIN_MM,
+    DEFAULT_GAP_MM,
+    OVERFLOW_AUTO_SPLIT,
+    OVERFLOW_WARN_SCALE,
+    ManualLayoutStore,
+    pack_views_on_sheets,
+    align_items,
+    distribute_items,
+    snap_moving_rect,
+    reset_manual_layout,
+    safe_view_scale,
+)
 
 # ╦  ╦╔═╗╦═╗╦╔═╗╔╗ ╦  ╔═╗╔═╗
 # ╚╗╔╝╠═╣╠╦╝║╠═╣╠╩╗║  ║╣ ╚═╗
@@ -212,11 +225,19 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._drag_state = None
         self._pan_state = None
         self._temp_section_pts = None
+        self._manual_layouts = ManualLayoutStore()
+        self._mockup_plan = None
+        self._mockup_page = 0
+        self._mockup_selected_keys = set()
+        self._mockup_canvas_meta = {}
+        self._mockup_drag = None
         self._load_rooms()
         self._load_view_templates()
         self._load_plan_type_options()
         self._load_title_blocks()
         self.cmb_strip_side.SelectedIndex = 0  # default: right (vertical) strip
+        if getattr(self, 'cmb_overflow_mode', None) is not None:
+            self.cmb_overflow_mode.SelectedIndex = 0  # default: Auto-Split
         self._unit = project_length_unit(doc)
         self._paper = paper_unit(self._unit)
         self._apply_units()
@@ -226,14 +247,22 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
     def _apply_units(self):
         """Unit labels + defaults: crop offset in the project unit, header
-        strip in the paper unit. Runs after the data loads because setting
-        the text boxes fires their TextChanged (mockup redraw)."""
+        strip / margin / view gap in the paper unit. Runs after the data loads
+        because setting the text boxes fires their TextChanged (mockup redraw)."""
         self.lbl_offset.Text = self._unit.label("OFFSET")
         self.txt_offset.Text = self._unit.default_text(DEFAULT_OFFSET_MM)
         self.lbl_top_offset.Text = self._unit.label("TOP OFFSET")
         self.lbl_bottom_offset.Text = self._unit.label("BOTTOM OFFSET")
         self.lbl_strip_size.Text = self._paper.label("HEADER SIZE")
         self.txt_strip_mm.Text = self._paper.default_text(DEFAULT_STRIP_MM)
+        if getattr(self, 'lbl_sheet_margin', None) is not None:
+            self.lbl_sheet_margin.Text = self._paper.label("MARGIN")
+        if getattr(self, 'txt_sheet_margin_mm', None) is not None:
+            self.txt_sheet_margin_mm.Text = self._paper.default_text(DEFAULT_MARGIN_MM)
+        if getattr(self, 'lbl_view_gap', None) is not None:
+            self.lbl_view_gap.Text = self._paper.label("VIEW GAP")
+        if getattr(self, 'txt_view_gap_mm', None) is not None:
+            self.txt_view_gap_mm.Text = self._paper.default_text(DEFAULT_GAP_MM)
 
 
     # ── Data loading ──────────────────────────────────
@@ -372,6 +401,9 @@ class CreateRoomPlanWindow(T3WPFWindow):
     def room_selection_changed(self, sender, e):
         """Handle selected room change to open/update the interactive preview."""
         self._update_status()
+        if hasattr(self, '_mockup_selected_keys'):
+            self._mockup_selected_keys.clear()
+        self._mockup_page = 0
         if not getattr(self, '_initializing', False):
             item = getattr(self.room_datagrid, 'SelectedItem', None)
             if item is not None:
@@ -1126,13 +1158,22 @@ class CreateRoomPlanWindow(T3WPFWindow):
         return 15.0, 12.0
 
     def _get_template_scale(self, template_name):
-        """Get the scale factor of a view template by name, defaulting to active view scale."""
-        if not template_name or template_name == "<None>":
+        """Get the scale factor of a view template by name, defaulting safely to 1:50."""
+        def _active_scale():
             try:
-                return doc.ActiveView.Scale
+                av = doc.ActiveView
+                if av is not None and av.ViewType in (
+                    ViewType.FloorPlan, ViewType.CeilingPlan,
+                    ViewType.Elevation, ViewType.Section,
+                ):
+                    return safe_view_scale(getattr(av, 'Scale', 50), 50)
             except Exception:
-                return 50
-        
+                pass
+            return 50
+
+        if not template_name or template_name == "<None>":
+            return _active_scale()
+
         t_id = None
         if hasattr(self, '_plan_template_map') and template_name in self._plan_template_map:
             t_id = self._plan_template_map[template_name]
@@ -1142,19 +1183,16 @@ class CreateRoomPlanWindow(T3WPFWindow):
             t_id = self._elev_template_map[template_name]
         elif hasattr(self, '_section_template_map') and template_name in self._section_template_map:
             t_id = self._section_template_map[template_name]
-            
-        if t_id:
+
+        if t_id is not None and eid_value(t_id) > 0:
             try:
                 template_view = doc.GetElement(t_id)
-                if template_view:
-                    return template_view.Scale
+                if template_view is not None:
+                    return safe_view_scale(getattr(template_view, 'Scale', 50), 50)
             except Exception:
                 pass
-        
-        try:
-            return doc.ActiveView.Scale
-        except Exception:
-            return 50
+
+        return _active_scale()
 
     def _get_titleblock_size(self, tb_id):
         """Real paper size (w, h) in feet for a title block type.
@@ -1237,6 +1275,31 @@ class CreateRoomPlanWindow(T3WPFWindow):
             strip = 0.0
         return side, strip
 
+    def _get_margin_ft(self):
+        """Sheet printable margin in feet."""
+        try:
+            val = self._paper.parse(self.txt_sheet_margin_mm.Text)
+        except (ValueError, TypeError, AttributeError):
+            return MILLIMETERS.to_feet(DEFAULT_MARGIN_MM)
+        return max(float(val), 0.0) if math.isfinite(val) else MILLIMETERS.to_feet(DEFAULT_MARGIN_MM)
+
+    def _get_gap_ft(self):
+        """Minimum gap between viewports in feet."""
+        try:
+            val = self._paper.parse(self.txt_view_gap_mm.Text)
+        except (ValueError, TypeError, AttributeError):
+            return MILLIMETERS.to_feet(DEFAULT_GAP_MM)
+        return max(float(val), 0.0) if math.isfinite(val) else MILLIMETERS.to_feet(DEFAULT_GAP_MM)
+
+    def _get_overflow_mode(self):
+        """Overflow handling mode for layout packing."""
+        try:
+            if self.cmb_overflow_mode.SelectedIndex == 1:
+                return OVERFLOW_WARN_SCALE
+        except Exception:
+            pass
+        return OVERFLOW_AUTO_SPLIT
+
     # Geometry shared with the real placement (Snippets/sheetgen.py).
     @staticmethod
     def _usable_rect(*args):
@@ -1265,29 +1328,44 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 return "{}  ({})".format(name, size)
         return size
 
-    def _draw_viewport(self, canvas, title, detail_num, w_px, h_px, x_px, y_px, bg_color, border_color):
+    def _draw_viewport(self, canvas, title, detail_num, w_px, h_px, x_px, y_px,
+                       bg_color, border_color, border_thickness=1.5, is_selected=False):
         """Draw a viewport rectangle and Revit-style title mark on the WPF canvas."""
         # 1. Viewport Box
         box = Border()
-        box.Width = w_px
-        box.Height = h_px
+        box.Width = max(w_px, 4.0)
+        box.Height = max(h_px, 4.0)
         box.Background = SolidColorBrush(bg_color)
         box.BorderBrush = SolidColorBrush(border_color)
-        box.BorderThickness = Thickness(1.5)
+        box.BorderThickness = Thickness(border_thickness)
         box.CornerRadius = CornerRadius(4)
+        box.IsHitTestVisible = False
         Canvas.SetLeft(box, x_px)
         Canvas.SetTop(box, y_px)
         canvas.Children.Add(box)
 
+        if is_selected:
+            # Corner dots highlight multi-selected viewports clearly
+            sel_brush = SolidColorBrush(border_color)
+            white_brush = SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF))
+            for hx, hy in (
+                (x_px, y_px),
+                (x_px + box.Width, y_px),
+                (x_px, y_px + box.Height),
+                (x_px + box.Width, y_px + box.Height),
+            ):
+                self._add_handle_dot(canvas, hx, hy, white_brush, sel_brush, 3.5)
+
         # 2. Revit Title Line
-        line_y = y_px + h_px + 6
+        line_y = y_px + box.Height + 6
         line = Line()
         line.X1 = x_px
         line.Y1 = line_y
-        line.X2 = x_px + max(w_px * 0.7, 40.0)
+        line.X2 = x_px + max(box.Width * 0.7, 40.0)
         line.Y2 = line_y
         line.Stroke = SolidColorBrush(Color.FromRgb(0x71, 0x71, 0x7A))
         line.StrokeThickness = 1
+        line.IsHitTestVisible = False
         canvas.Children.Add(line)
 
         # 3. Detail Circle
@@ -1298,7 +1376,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
         circle.BorderBrush = SolidColorBrush(border_color)
         circle.BorderThickness = Thickness(1)
         circle.Background = SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF))
-        
+        circle.IsHitTestVisible = False
+
         circle_text = TextBlock()
         circle_text.Text = str(detail_num)
         circle_text.FontSize = 8
@@ -1307,7 +1386,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         circle_text.HorizontalAlignment = HorizontalAlignment.Center
         circle_text.VerticalAlignment = VerticalAlignment.Center
         circle.Child = circle_text
-        
+
         Canvas.SetLeft(circle, x_px)
         Canvas.SetTop(circle, line_y + 3)
         canvas.Children.Add(circle)
@@ -1318,14 +1397,16 @@ class CreateRoomPlanWindow(T3WPFWindow):
         title_text.FontSize = 8.5
         title_text.FontWeight = FontWeights.Bold
         title_text.Foreground = SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x1B))
+        title_text.IsHitTestVisible = False
         Canvas.SetLeft(title_text, x_px + 18)
         Canvas.SetTop(title_text, line_y + 2)
         canvas.Children.Add(title_text)
 
     def _setup_sheet_canvas(self, border, canvas, w_sheet, h_sheet,
-                            max_w, max_h, strip_side, strip_ft):
+                            max_w, max_h, strip_side, strip_ft,
+                            usable=None, sheet_tag=None):
         """Size the mockup sheet to the true paper aspect ratio, draw the
-        header strip band and the paper-size label. Returns px-per-foot."""
+        header strip band, dashed margin rect, and paper-size label."""
         scale_px = min(max_w / w_sheet, max_h / h_sheet)
         border.Width = w_sheet * scale_px
         border.Height = h_sheet * scale_px
@@ -1334,6 +1415,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
             band = Border()
             band.Background = SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC))
             band.BorderBrush = SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1))
+            band.IsHitTestVisible = False
             if strip_side == 'right':
                 band.Width = strip_ft * scale_px
                 band.Height = h_sheet * scale_px
@@ -1348,12 +1430,31 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 Canvas.SetTop(band, (h_sheet - strip_ft) * scale_px)
             canvas.Children.Add(band)
 
+        if usable is not None:
+            ux0, uy0, uw, uh = usable
+            m_rect = Rectangle()
+            m_rect.Width = max(uw * scale_px, 1.0)
+            m_rect.Height = max(uh * scale_px, 1.0)
+            m_rect.Stroke = SolidColorBrush(Color.FromArgb(140, 0x94, 0xA3, 0xB8))
+            m_rect.StrokeThickness = 0.8
+            dashes = DoubleCollection()
+            dashes.Add(4.0)
+            dashes.Add(3.0)
+            m_rect.StrokeDashArray = dashes
+            m_rect.IsHitTestVisible = False
+            Canvas.SetLeft(m_rect, ux0 * scale_px)
+            Canvas.SetTop(m_rect, (h_sheet - (uy0 + uh)) * scale_px)
+            canvas.Children.Add(m_rect)
+
+        lbl_text = self._paper_label(w_sheet, h_sheet, getattr(self, '_paper', None))
+        if sheet_tag:
+            lbl_text = "{}  ·  {}".format(lbl_text, sheet_tag)
         lbl = TextBlock()
-        lbl.Text = self._paper_label(w_sheet, h_sheet,
-                                     getattr(self, '_paper', None))
+        lbl.Text = lbl_text
         lbl.FontSize = 9
         lbl.FontWeight = FontWeights.Bold
         lbl.Foreground = SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8))
+        lbl.IsHitTestVisible = False
         Canvas.SetLeft(lbl, 6)
         Canvas.SetTop(lbl, 4)
         canvas.Children.Add(lbl)
@@ -1361,35 +1462,91 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
     def _draw_viewport_to_canvas(self, canvas, title, detail_num, w_paper, h_paper,
                                  cx, cy, h_sheet, scale_px, fits,
-                                 bg_color, border_color):
+                                 bg_color, border_color,
+                                 has_overlap=False, is_selected=False):
         """Map sheet feet (origin bottom-left) to canvas px (origin top-left)
-        and draw the viewport. Boxes that overflow the usable area are
-        outlined in red."""
-        if not fits:
+        and draw the viewport with conflict/selection styling."""
+        thickness = 1.5
+        if not fits or has_overlap:
+            bg_color = Color.FromRgb(0xFE, 0xE2, 0xE2)
             border_color = Color.FromRgb(0xEF, 0x44, 0x44)
+            thickness = 2.0
+        if is_selected:
+            border_color = Color.FromRgb(0x00, 0x66, 0xFF)
+            thickness = 2.5
         x_px = (cx - w_paper / 2.0) * scale_px
         y_px = (h_sheet - (cy + h_paper / 2.0)) * scale_px
         w_px = w_paper * scale_px
         h_px = h_paper * scale_px
-        self._draw_viewport(canvas, title, detail_num, w_px, h_px, x_px, y_px, bg_color, border_color)
+        self._draw_viewport(
+            canvas, title, detail_num, w_px, h_px, x_px, y_px,
+            bg_color, border_color, border_thickness=thickness, is_selected=is_selected,
+        )
 
-    def _update_mockup(self):
-        """Update the real-time layout mockup based on current settings and selected room."""
-        # _all_rooms is only set after LoadComponent returns - events fired
-        # while the XAML is still parsing must not reach the drawing code.
+    def _render_mockup_sheet(self, border, canvas, sh_spec, w_sheet, h_sheet,
+                             max_w, max_h, strip_side, strip_ft, usable,
+                             active_guides=None, guide_canvas=None):
+        """Render one packed sheet dict onto a mockup Canvas and save hit metadata."""
+        sheet_tag = sh_spec.get('name_suffix') or ""
+        scale_px = self._setup_sheet_canvas(
+            border, canvas, w_sheet, h_sheet, max_w, max_h,
+            strip_side, strip_ft, usable=usable, sheet_tag=sheet_tag,
+        )
+        sh_idx = sh_spec['sheet_index']
+        items = sh_spec['items']
+        for num, it in enumerate(items, 1):
+            is_sel = (sh_idx, it['key']) in self._mockup_selected_keys
+            self._draw_viewport_to_canvas(
+                canvas,
+                it['title'],
+                str(num),
+                it['w_ft'],
+                it['h_ft'],
+                it['cx_ft'],
+                it['cy_ft'],
+                h_sheet,
+                scale_px,
+                it.get('fits', True),
+                it['bg_color'],
+                it['border_color'],
+                has_overlap=bool(it.get('overlaps')),
+                is_selected=is_sel,
+            )
+
+        if active_guides and guide_canvas is canvas:
+            guide_brush = SolidColorBrush(Color.FromArgb(210, 0x0E, 0xA5, 0xE9))
+            for kind, coord in active_guides:
+                if kind == 'v':
+                    gx = float(coord) * scale_px
+                    self._add_line(canvas, (gx, 0.0), (gx, h_sheet * scale_px), guide_brush, 1.0, dashed=True)
+                elif kind == 'h':
+                    gy = (h_sheet - float(coord)) * scale_px
+                    self._add_line(canvas, (0.0, gy), (w_sheet * scale_px, gy), guide_brush, 1.0, dashed=True)
+
+        self._mockup_canvas_meta[canvas] = {
+            'sheet_index': sh_idx,
+            'scale_px': scale_px,
+            'w_sheet': w_sheet,
+            'h_sheet': h_sheet,
+            'usable': usable,
+            'items': items,
+        }
+
+    def _update_mockup(self, active_guides=None, guide_canvas=None):
+        """Update the real-time interactive layout mockup from current settings."""
         if not hasattr(self, "_all_rooms"):
             return
         if not hasattr(self, "combined_canvas") or self.combined_canvas is None:
             return
-        
-        # 1. Clear previous drawings
+
         self.combined_canvas.Children.Clear()
         self.plans_canvas.Children.Clear()
         self.elevations_canvas.Children.Clear()
+        self._mockup_canvas_meta = {}
 
-        # 2. Get the room to preview
         room_item = self._get_preview_room()
         if not room_item:
+            self._mockup_plan = None
             return
 
         w_room, h_room = self._get_room_dimensions(room_item)
@@ -1414,7 +1571,6 @@ class CreateRoomPlanWindow(T3WPFWindow):
             )
         detail_h_ft = max(z_max - z_min, 1.0)
 
-        # 3. Check enabled view types and lookup templates
         do_floor = bool(self.chk_floor_plan.IsChecked)
         do_ceiling = bool(self.chk_ceiling_plan.IsChecked)
         do_elevations = bool(self.chk_elevations.IsChecked)
@@ -1424,125 +1580,309 @@ class CreateRoomPlanWindow(T3WPFWindow):
         elev_template = str(self.cmb_elev_template.SelectedItem) if self.cmb_elev_template.SelectedItem else "<None>"
         sec_template = str(self.cmb_section_template.SelectedItem) if getattr(self, 'cmb_section_template', None) and self.cmb_section_template.SelectedItem else "<None>"
 
-        plan_scale = self._get_template_scale(plan_template)
-        rcp_scale = self._get_template_scale(rcp_template)
-        elev_scale = self._get_template_scale(elev_template)
-        sec_scale = self._get_template_scale(sec_template)
+        plan_scale = safe_view_scale(self._get_template_scale(plan_template), 50)
+        rcp_scale = safe_view_scale(self._get_template_scale(rcp_template), 50)
+        elev_scale = safe_view_scale(self._get_template_scale(elev_template), 50)
+        sec_scale = safe_view_scale(self._get_template_scale(sec_template), 50)
 
-        # 4. Viewport sizes on paper (feet)
-        w_floor_paper = crop_w / plan_scale
-        h_floor_paper = crop_h / plan_scale
-
-        w_rcp_paper = crop_w / rcp_scale
-        h_rcp_paper = crop_h / rcp_scale
-
-        h_elev_paper = detail_h_ft / elev_scale
-        w_elev_s_n_paper = (w_room + 2.0 * offset) / elev_scale
-        w_elev_w_e_paper = (h_room + 2.0 * offset) / elev_scale
-
-        # 5. Real sheet size from the selected title block + usable area
         w_sheet, h_sheet = self._get_preview_sheet_size()
         strip_side, strip_ft = self._get_strip_config()
-        usable = self._usable_rect(0.0, 0.0, w_sheet, h_sheet,
-                                   sg.SHEET_MARGIN_FT, strip_side, strip_ft)
+        margin_ft = self._get_margin_ft()
+        gap_ft = self._get_gap_ft()
+        overflow_mode = self._get_overflow_mode()
+        combined = bool(self.rdo_layout_combined.IsChecked)
 
-        # Colors
         color_plan_bg = Color.FromRgb(0xEF, 0xF6, 0xFF)
         color_plan_border = Color.FromRgb(0x25, 0x63, 0xEB)
-
         color_rcp_bg = Color.FromRgb(0xF5, 0xF3, 0xFF)
         color_rcp_border = Color.FromRgb(0x7C, 0x3A, 0xED)
-
         color_elev_bg = Color.FromRgb(0xFF, 0xFB, 0xEB)
         color_elev_border = Color.FromRgb(0xD9, 0x77, 0x06)
-
         color_sec_bg = Color.FromRgb(0xF0, 0xFD, 0xF4)
         color_sec_border = Color.FromRgb(0x16, 0xA3, 0x4A)
 
-        plan_views = []
+        items = []
         if do_floor:
-            plan_views.append(("Floor Plan", w_floor_paper, h_floor_paper,
-                               color_plan_bg, color_plan_border))
+            items.append({
+                'key': 'floor_plan', 'kind': 'plan', 'title': 'Floor Plan',
+                'w_ft': crop_w / plan_scale, 'h_ft': crop_h / plan_scale, 'scale': plan_scale,
+                'bg_color': color_plan_bg, 'border_color': color_plan_border,
+            })
         if do_ceiling:
-            plan_views.append(("Ceiling Plan", w_rcp_paper, h_rcp_paper,
-                               color_rcp_bg, color_rcp_border))
-
-        detail_specs = []
+            items.append({
+                'key': 'ceiling_plan', 'kind': 'plan', 'title': 'Ceiling Plan',
+                'w_ft': crop_w / rcp_scale, 'h_ft': crop_h / rcp_scale, 'scale': rcp_scale,
+                'bg_color': color_rcp_bg, 'border_color': color_rcp_border,
+            })
         if do_elevations:
+            h_elev_paper = detail_h_ft / elev_scale
             if preview_cfg is not None:
                 for dcfg in preview_cfg.enabled_elevation_dirs():
                     wp = (dcfg.left_extent_ft + dcfg.right_extent_ft) / elev_scale
-                    detail_specs.append(("Elev {}".format(dcfg.direction), wp, h_elev_paper,
-                                         color_elev_bg, color_elev_border))
+                    items.append({
+                        'key': 'elev_{}'.format(dcfg.direction), 'kind': 'detail',
+                        'title': 'Elev {}'.format(dcfg.direction),
+                        'w_ft': wp, 'h_ft': h_elev_paper, 'scale': elev_scale,
+                        'bg_color': color_elev_bg, 'border_color': color_elev_border,
+                    })
             else:
-                detail_specs.extend([
-                    ("Elevation 1", w_elev_s_n_paper, h_elev_paper, color_elev_bg, color_elev_border),
-                    ("Elevation 2", w_elev_w_e_paper, h_elev_paper, color_elev_bg, color_elev_border),
-                    ("Elevation 3", w_elev_s_n_paper, h_elev_paper, color_elev_bg, color_elev_border),
-                    ("Elevation 4", w_elev_w_e_paper, h_elev_paper, color_elev_bg, color_elev_border),
-                ])
+                w_sn = (w_room + 2.0 * offset) / elev_scale
+                w_we = (h_room + 2.0 * offset) / elev_scale
+                for d_key, wp in (('N', w_sn), ('E', w_we), ('S', w_sn), ('W', w_we)):
+                    items.append({
+                        'key': 'elev_{}'.format(d_key), 'kind': 'detail',
+                        'title': 'Elev {}'.format(d_key),
+                        'w_ft': wp, 'h_ft': h_elev_paper, 'scale': elev_scale,
+                        'bg_color': color_elev_bg, 'border_color': color_elev_border,
+                    })
         if preview_cfg is not None:
             for idx, sec in enumerate(preview_cfg.sections, 1):
                 try:
                     sw = math.hypot(sec.p2[0] - sec.p1[0], sec.p2[1] - sec.p1[1])
                 except Exception:
                     sw = w_room
-                detail_specs.append(("Section {}".format(idx), sw / sec_scale, detail_h_ft / sec_scale,
-                                     color_sec_bg, color_sec_border))
+                items.append({
+                    'key': 'sec_{}'.format(idx), 'kind': 'detail',
+                    'title': 'Section {}'.format(idx),
+                    'w_ft': sw / sec_scale, 'h_ft': detail_h_ft / sec_scale, 'scale': sec_scale,
+                    'bg_color': color_sec_bg, 'border_color': color_sec_border,
+                })
 
-        # 6. Draw Combined Canvas (one sheet per room)
-        if bool(self.rdo_layout_combined.IsChecked):
-            scale_px = self._setup_sheet_canvas(
-                self.CombinedSheetMockup, self.combined_canvas,
-                w_sheet, h_sheet, 580.0, 380.0, strip_side, strip_ft)
-            plan_centers, detail_centers = self._slot_centers(
-                usable, len(plan_views), True, detail_count=len(detail_specs))
-            num = 1
-            for spec, center in zip(plan_views, plan_centers):
-                title, wp, hp, bg, bcol = spec
-                cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
-                self._draw_viewport_to_canvas(
-                    self.combined_canvas, title, str(num), wp, hp, cx, cy,
-                    h_sheet, scale_px, fits, bg, bcol)
-                num += 1
-            for spec, center in zip(detail_specs, detail_centers):
-                title, wp, hp, bg, bcol = spec
-                cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
-                self._draw_viewport_to_canvas(
-                    self.combined_canvas, title, str(num), wp, hp, cx, cy,
-                    h_sheet, scale_px, fits, bg, bcol)
-                num += 1
+        manual_pos = self._manual_layouts.get_room_positions(room_item.RoomId)
+        plan = pack_views_on_sheets(
+            (w_sheet, h_sheet),
+            items,
+            margin_ft=margin_ft,
+            strip_side=strip_side,
+            strip_ft=strip_ft,
+            gap_ft=gap_ft,
+            combined=combined,
+            overflow_mode=overflow_mode,
+            manual_positions=manual_pos,
+        )
+        self._mockup_plan = plan
+        usable = plan['usable_rect']
 
-        # 7. Draw Separate Canvases (plans sheet + elevations/sections sheet)
+        # Update warning banner
+        warn_msg = plan.get('warning_message') or ""
+        if getattr(self, 'border_layout_warning', None) is not None:
+            if warn_msg:
+                self.lbl_layout_warning.Text = warn_msg
+                self.border_layout_warning.Visibility = Visibility.Visible
+            else:
+                self.border_layout_warning.Visibility = Visibility.Collapsed
+
+        sheets = plan['sheets']
+        if combined:
+            total_pages = max(len(sheets), 1)
+            self._mockup_page = max(0, min(self._mockup_page, total_pages - 1))
+            if sheets:
+                self._render_mockup_sheet(
+                    self.CombinedSheetMockup, self.combined_canvas,
+                    sheets[self._mockup_page], w_sheet, h_sheet,
+                    580.0, 380.0, strip_side, strip_ft, usable,
+                    active_guides=active_guides, guide_canvas=guide_canvas,
+                )
         else:
-            if plan_views:
-                scale_px = self._setup_sheet_canvas(
+            plan_sheets = [s for s in sheets if s['role'] == 'plans']
+            detail_sheets = [s for s in sheets if s['role'] == 'details']
+            total_pages = max(len(plan_sheets), len(detail_sheets), 1)
+            self._mockup_page = max(0, min(self._mockup_page, total_pages - 1))
+            if plan_sheets:
+                p_idx = min(self._mockup_page, len(plan_sheets) - 1)
+                self._render_mockup_sheet(
                     self.PlansSheetMockup, self.plans_canvas,
-                    w_sheet, h_sheet, 300.0, 200.0, strip_side, strip_ft)
-                plan_centers, _unused = self._slot_centers(
-                    usable, len(plan_views), False)
-                num = 1
-                for spec, center in zip(plan_views, plan_centers):
-                    title, wp, hp, bg, bcol = spec
-                    cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
-                    self._draw_viewport_to_canvas(
-                        self.plans_canvas, title, str(num), wp, hp, cx, cy,
-                        h_sheet, scale_px, fits, bg, bcol)
-                    num += 1
-            if detail_specs:
-                scale_px = self._setup_sheet_canvas(
+                    plan_sheets[p_idx], w_sheet, h_sheet,
+                    300.0, 200.0, strip_side, strip_ft, usable,
+                    active_guides=active_guides, guide_canvas=guide_canvas,
+                )
+            if detail_sheets:
+                d_idx = min(self._mockup_page, len(detail_sheets) - 1)
+                self._render_mockup_sheet(
                     self.ElevationsSheetMockup, self.elevations_canvas,
-                    w_sheet, h_sheet, 300.0, 200.0, strip_side, strip_ft)
-                _unused, detail_centers = self._slot_centers(
-                    usable, 0, False, detail_count=len(detail_specs))
-                num = 1
-                for spec, center in zip(detail_specs, detail_centers):
-                    title, wp, hp, bg, bcol = spec
-                    cx, cy, fits = self._clamp_center(center[0], center[1], wp, hp, usable)
-                    self._draw_viewport_to_canvas(
-                        self.elevations_canvas, title, str(num), wp, hp, cx, cy,
-                        h_sheet, scale_px, fits, bg, bcol)
-                    num += 1
+                    detail_sheets[d_idx], w_sheet, h_sheet,
+                    300.0, 200.0, strip_side, strip_ft, usable,
+                    active_guides=active_guides, guide_canvas=guide_canvas,
+                )
+
+        # Update multi-sheet pager bar
+        if getattr(self, 'pnl_sheet_pager', None) is not None:
+            if total_pages > 1:
+                self.pnl_sheet_pager.Visibility = Visibility.Visible
+                self.lbl_sheet_page.Text = "Sheet {} / {}".format(self._mockup_page + 1, total_pages)
+                self.btn_sheet_prev.IsEnabled = (self._mockup_page > 0)
+                self.btn_sheet_next.IsEnabled = (self._mockup_page < total_pages - 1)
+            else:
+                self.pnl_sheet_pager.Visibility = Visibility.Collapsed
+
+    # ── Interactive Sheet Mockup Handlers ─────────────
+    def _mockup_hit_item(self, meta, x_px, y_px):
+        scale_px = meta['scale_px']
+        h_sheet = meta['h_sheet']
+        x_ft = x_px / scale_px
+        y_ft = h_sheet - (y_px / scale_px)
+        for it in reversed(meta['items']):
+            hw = it['w_ft'] * 0.5
+            hh = it['h_ft'] * 0.5
+            if (it['cx_ft'] - hw <= x_ft <= it['cx_ft'] + hw and
+                    it['cy_ft'] - hh <= y_ft <= it['cy_ft'] + hh):
+                return it
+        return None
+
+    def mockup_mouse_down(self, sender, e):
+        meta = self._mockup_canvas_meta.get(sender)
+        if not meta:
+            return
+        pos = e.GetPosition(sender)
+        mx, my = float(pos.X), float(pos.Y)
+        hit = self._mockup_hit_item(meta, mx, my)
+        mods = Keyboard.Modifiers
+        multi = bool(mods & (ModifierKeys.Control | ModifierKeys.Shift))
+
+        if hit is None:
+            if not multi:
+                self._mockup_selected_keys.clear()
+                self._update_mockup()
+            return
+
+        sh_idx = meta['sheet_index']
+        sel_id = (sh_idx, hit['key'])
+        if multi:
+            if sel_id in self._mockup_selected_keys:
+                self._mockup_selected_keys.remove(sel_id)
+                self._update_mockup()
+                e.Handled = True
+                return
+            self._mockup_selected_keys.add(sel_id)
+        else:
+            if sel_id not in self._mockup_selected_keys:
+                self._mockup_selected_keys = {sel_id}
+
+        start_ft = (mx / meta['scale_px'], meta['h_sheet'] - my / meta['scale_px'])
+        drag_items = {
+            it['key']: (it['cx_ft'], it['cy_ft'], it['w_ft'], it['h_ft'])
+            for it in meta['items']
+            if (sh_idx, it['key']) in self._mockup_selected_keys
+        }
+        self._mockup_drag = {
+            'canvas': sender,
+            'sheet_index': sh_idx,
+            'anchor_key': hit['key'],
+            'start_ft': start_ft,
+            'start_positions': drag_items,
+            'usable': meta['usable'],
+            'scale_px': meta['scale_px'],
+            'h_sheet': meta['h_sheet'],
+            'other_rects': [
+                it for it in meta['items']
+                if (sh_idx, it['key']) not in self._mockup_selected_keys
+            ],
+        }
+        try:
+            sender.CaptureMouse()
+        except Exception:
+            pass
+        self._update_mockup()
+        e.Handled = True
+
+    def mockup_mouse_move(self, sender, e):
+        drag = self._mockup_drag
+        if drag is None or drag['canvas'] is not sender:
+            return
+        room_item = self._get_preview_room()
+        if room_item is None:
+            return
+        pos = e.GetPosition(sender)
+        mx, my = float(pos.X), float(pos.Y)
+        cur_ft = (mx / drag['scale_px'], drag['h_sheet'] - my / drag['scale_px'])
+        dx = cur_ft[0] - drag['start_ft'][0]
+        dy = cur_ft[1] - drag['start_ft'][1]
+
+        anchor_key = drag['anchor_key']
+        acx0, acy0, aw, ah = drag['start_positions'][anchor_key]
+        snap_tol = 8.0 / max(drag['scale_px'], 1.0)
+        sn_cx, sn_cy, guides = snap_moving_rect(
+            (acx0 + dx, acy0 + dy, aw, ah),
+            drag['other_rects'],
+            drag['usable'],
+            snap_tol_ft=snap_tol,
+            gap_ft=self._get_gap_ft(),
+            clamp_to_usable=True,
+        )
+        eff_dx = sn_cx - acx0
+        eff_dy = sn_cy - acy0
+        sh_idx = drag['sheet_index']
+        rid = room_item.RoomId
+        for vkey, (ocx, ocy, _w, _h) in drag['start_positions'].items():
+            self._manual_layouts.set_position(rid, sh_idx, vkey, ocx + eff_dx, ocy + eff_dy)
+        self._update_mockup(active_guides=guides, guide_canvas=sender)
+
+    def mockup_mouse_up(self, sender, e):
+        if self._mockup_drag is None:
+            return
+        self._mockup_drag = None
+        try:
+            sender.ReleaseMouseCapture()
+        except Exception:
+            pass
+        self._update_mockup()
+        e.Handled = True
+
+    def align_layout_clicked(self, sender, e):
+        """Apply align/distribute command to selected mockup views."""
+        room_item = self._get_preview_room()
+        if room_item is None or not self._mockup_plan or not self._mockup_selected_keys:
+            return
+        mode_map = {
+            'btn_align_left': 'align_left',
+            'btn_align_right': 'align_right',
+            'btn_align_top': 'align_top',
+            'btn_align_bottom': 'align_bottom',
+            'btn_distribute_h': 'distribute_h',
+            'btn_distribute_v': 'distribute_v',
+        }
+        mode = mode_map.get(getattr(sender, 'Name', ''))
+        if not mode:
+            return
+        usable = self._mockup_plan['usable_rect']
+        by_sheet = {}
+        for sh_idx, vkey in self._mockup_selected_keys:
+            by_sheet.setdefault(sh_idx, []).append(vkey)
+        rid = room_item.RoomId
+        changed = False
+        for sh_idx, keys in by_sheet.items():
+            if sh_idx < 0 or sh_idx >= len(self._mockup_plan['sheets']):
+                continue
+            items = self._mockup_plan['sheets'][sh_idx]['items']
+            if mode.startswith('distribute_'):
+                updated = distribute_items(items, keys, mode, usable_rect=usable)
+            else:
+                updated = align_items(items, keys, mode, usable_rect=usable)
+            for vkey, (cx, cy) in updated.items():
+                self._manual_layouts.set_position(rid, sh_idx, vkey, cx, cy)
+                changed = True
+        if changed:
+            self._update_mockup()
+
+    def reset_layout_clicked(self, sender, e):
+        """Reset manual drag/align overrides for the previewed room."""
+        room_item = self._get_preview_room()
+        if room_item is not None:
+            reset_manual_layout(self._manual_layouts, room_item.RoomId)
+        self._mockup_selected_keys.clear()
+        self._mockup_page = 0
+        self._update_mockup()
+
+    def sheet_page_prev_clicked(self, sender, e):
+        if self._mockup_page > 0:
+            self._mockup_page -= 1
+            self._mockup_selected_keys.clear()
+            self._update_mockup()
+
+    def sheet_page_next_clicked(self, sender, e):
+        self._mockup_page += 1
+        self._mockup_selected_keys.clear()
+        self._update_mockup()
 
     def _try_optional_offset(self, textbox):
         """Non-raising optional offset read for live mockup preview."""
@@ -1758,6 +2098,10 @@ class CreateRoomPlanWindow(T3WPFWindow):
             return mapping.get(name) if name != "<None>" else None
 
         strip_side, strip_ft = self._get_strip_config()
+        margin_ft = self._get_margin_ft()
+        gap_ft = self._get_gap_ft()
+        overflow_mode = self._get_overflow_mode()
+        sheet_size_ft = self._get_preview_sheet_size() if do_layout else None
         gen = self._gen = self._generator({
             'floor': do_floor, 'ceiling': do_ceiling, 'elevations': do_elevations,
             'floor_type_id': self._floor_plan_type_id,
@@ -1774,6 +2118,10 @@ class CreateRoomPlanWindow(T3WPFWindow):
             'preview_configs': self._preview_configs,
             'cropbox_visible': bool(self.chk_cropbox_visible.IsChecked),
             'strip_side': strip_side, 'strip_ft': strip_ft,
+            'margin_ft': margin_ft, 'gap_ft': gap_ft,
+            'overflow_mode': overflow_mode,
+            'manual_layouts': self._manual_layouts,
+            'sheet_size_ft': sheet_size_ft,
         })
         gen.seed_names()
 

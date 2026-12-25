@@ -505,116 +505,226 @@
                             <!-- Left: Sheet Mockup Area -->
                             <Border Grid.Column="0" Background="{StaticResource T3.SurfaceSunken}" Padding="16" ClipToBounds="True">
                                 <Grid>
-                                    <!-- Fallback Text when all view types are unchecked -->
-                                    <TextBlock Text="Select view types (Floor Plan, Ceiling Plan, or Elevations) to preview sheet layouts"
-                                               Margin="32">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock" BasedOn="{StaticResource T3.Empty}">
-                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                <Style.Triggers>
-                                                    <MultiDataTrigger>
-                                                        <MultiDataTrigger.Conditions>
-                                                            <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
-                                                            <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
-                                                            <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
-                                                        </MultiDataTrigger.Conditions>
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                    </MultiDataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/> <!-- Mini align + pager toolbar -->
+                                        <RowDefinition Height="Auto"/> <!-- Layout warning banner -->
+                                        <RowDefinition Height="*"/>    <!-- Interactive sheet canvas -->
+                                    </Grid.RowDefinitions>
 
-                                    <Viewbox Stretch="Uniform">
-                                        <Grid Width="640" Height="420">
-                                            <!-- Combined Layout Mockup (One Sheet per Room) -->
-                                            <Border x:Name="CombinedSheetMockup" Width="580" Height="380" Background="{StaticResource T3.Surface}"
-                                                    BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding ElementName=rdo_layout_combined, Path=IsChecked}" Value="True">
-                                                                <Setter Property="Visibility" Value="Visible"/>
-                                                            </DataTrigger>
-                                                            <MultiDataTrigger>
-                                                                <MultiDataTrigger.Conditions>
-                                                                    <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
-                                                                    <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
-                                                                    <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
-                                                                </MultiDataTrigger.Conditions>
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </MultiDataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <Grid>
-                                                    <Canvas x:Name="combined_canvas" Margin="0" Background="Transparent" ClipToBounds="True"/>
-                                                </Grid>
-                                            </Border>
-
-                                            <!-- Separate Layout Mockup (Plans & Elevations Sheets) -->
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <StackPanel.Style>
-                                                    <Style TargetType="StackPanel">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding ElementName=rdo_layout_separate, Path=IsChecked}" Value="True">
-                                                                <Setter Property="Visibility" Value="Visible"/>
-                                                            </DataTrigger>
-                                                            <MultiDataTrigger>
-                                                                <MultiDataTrigger.Conditions>
-                                                                    <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
-                                                                    <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
-                                                                    <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
-                                                                </MultiDataTrigger.Conditions>
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </MultiDataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </StackPanel.Style>
-
-                                                <!-- Sheet 1: Plans Sheet -->
-                                                <Border x:Name="PlansSheetMockup" Width="290" Height="200" Background="{StaticResource T3.Surface}"
-                                                        BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12" Margin="8">
-                                                    <Border.Style>
-                                                        <Style TargetType="Border">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                </DataTrigger>
-                                                                <DataTrigger Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Border.Style>
-                                                    <Grid>
-                                                        <Canvas x:Name="plans_canvas" Margin="0" Background="Transparent" ClipToBounds="True"/>
-                                                    </Grid>
-                                                </Border>
-
-                                                <!-- Sheet 2: Elevations Sheet -->
-                                                <Border x:Name="ElevationsSheetMockup" Width="290" Height="200" Background="{StaticResource T3.Surface}"
-                                                        BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12" Margin="8">
-                                                    <Border.Style>
-                                                        <Style TargetType="Border">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Border.Style>
-                                                    <Grid>
-                                                        <Canvas x:Name="elevations_canvas" Margin="0" Background="Transparent" ClipToBounds="True"/>
-                                                    </Grid>
-                                                </Border>
+                                    <!-- Row 0: Mini Alignment Toolbar & Multi-Sheet Pager -->
+                                    <Border Grid.Row="0" Background="{StaticResource T3.Surface}"
+                                            BorderBrush="{StaticResource T3.Border}" BorderThickness="1"
+                                            CornerRadius="{StaticResource T3.R.Control}"
+                                            Padding="6,4" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="btn_align_left" Content="Left"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,4,0"
+                                                        ToolTip="Align selected views to left edge"
+                                                        Click="align_layout_clicked"/>
+                                                <Button x:Name="btn_align_right" Content="Right"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,4,0"
+                                                        ToolTip="Align selected views to right edge"
+                                                        Click="align_layout_clicked"/>
+                                                <Button x:Name="btn_align_top" Content="Top"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,4,0"
+                                                        ToolTip="Align selected views to top edge"
+                                                        Click="align_layout_clicked"/>
+                                                <Button x:Name="btn_align_bottom" Content="Bottom"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,4,0"
+                                                        ToolTip="Align selected views to bottom edge"
+                                                        Click="align_layout_clicked"/>
+                                                <Border Width="1" Height="14" Background="{StaticResource T3.Border}"
+                                                        Margin="4,0,8,0" VerticalAlignment="Center"/>
+                                                <Button x:Name="btn_distribute_h" Content="Dist H"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,4,0"
+                                                        ToolTip="Distribute 3+ selected views horizontally"
+                                                        Click="align_layout_clicked"/>
+                                                <Button x:Name="btn_distribute_v" Content="Dist V"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}" Margin="0,0,8,0"
+                                                        ToolTip="Distribute 3+ selected views vertically"
+                                                        Click="align_layout_clicked"/>
+                                                <Button x:Name="btn_reset_layout" Content="Auto Reset"
+                                                        Style="{StaticResource T3.Button.Ghost}"
+                                                        Height="24" MinWidth="0" Padding="8,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}"
+                                                        ToolTip="Clear manual drag/align positions and re-pack automatically"
+                                                        Click="reset_layout_clicked"/>
+                                            </StackPanel>
+                                            <StackPanel x:Name="pnl_sheet_pager" Grid.Column="1"
+                                                        Orientation="Horizontal" VerticalAlignment="Center"
+                                                        Visibility="Collapsed">
+                                                <Button x:Name="btn_sheet_prev" Content="&lt;"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="26" Padding="6,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}"
+                                                        ToolTip="Previous sheet"
+                                                        Click="sheet_page_prev_clicked"/>
+                                                <TextBlock x:Name="lbl_sheet_page" Text="Sheet 1 / 1"
+                                                           Style="{StaticResource T3.Caption}"
+                                                           VerticalAlignment="Center" Margin="6,0"/>
+                                                <Button x:Name="btn_sheet_next" Content="&gt;"
+                                                        Style="{StaticResource T3.Button.Secondary}"
+                                                        Height="24" MinWidth="26" Padding="6,0"
+                                                        FontSize="{StaticResource T3.Size.Caption}"
+                                                        ToolTip="Next sheet"
+                                                        Click="sheet_page_next_clicked"/>
                                             </StackPanel>
                                         </Grid>
-                                    </Viewbox>
+                                    </Border>
+
+                                    <!-- Row 1: Overlap / Overflow Warning Banner -->
+                                    <Border x:Name="border_layout_warning" Grid.Row="1"
+                                            Visibility="Collapsed"
+                                            Background="{StaticResource T3.Warning.Fill}"
+                                            BorderBrush="{StaticResource T3.Warning.Accent}"
+                                            BorderThickness="1"
+                                            CornerRadius="{StaticResource T3.R.Control}"
+                                            Padding="8,4" Margin="0,0,0,8">
+                                        <TextBlock x:Name="lbl_layout_warning"
+                                                   Style="{StaticResource T3.Caption}"
+                                                   Foreground="{StaticResource T3.Warning.Text}"
+                                                   TextWrapping="Wrap"/>
+                                    </Border>
+
+                                    <!-- Row 2: Sheet Canvas Host -->
+                                    <Grid Grid.Row="2">
+                                        <!-- Fallback Text when all view types are unchecked -->
+                                        <TextBlock Text="Select view types (Floor Plan, Ceiling Plan, or Elevations) to preview sheet layouts"
+                                                   Margin="32">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource T3.Empty}">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <MultiDataTrigger>
+                                                            <MultiDataTrigger.Conditions>
+                                                                <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
+                                                                <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
+                                                                <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                            </MultiDataTrigger.Conditions>
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </MultiDataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+
+                                        <Viewbox Stretch="Uniform">
+                                            <Grid Width="640" Height="420">
+                                                <!-- Combined Layout Mockup (One Sheet per Room) -->
+                                                <Border x:Name="CombinedSheetMockup" Width="580" Height="380" Background="{StaticResource T3.Surface}"
+                                                        BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ElementName=rdo_layout_combined, Path=IsChecked}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                                <MultiDataTrigger>
+                                                                    <MultiDataTrigger.Conditions>
+                                                                        <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                                    </MultiDataTrigger.Conditions>
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </MultiDataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <Grid>
+                                                        <Canvas x:Name="combined_canvas" Margin="0" Background="Transparent" ClipToBounds="True"
+                                                                MouseLeftButtonDown="mockup_mouse_down"
+                                                                MouseMove="mockup_mouse_move"
+                                                                MouseLeftButtonUp="mockup_mouse_up"/>
+                                                    </Grid>
+                                                </Border>
+
+                                                <!-- Separate Layout Mockup (Plans & Elevations Sheets) -->
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <StackPanel.Style>
+                                                        <Style TargetType="StackPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ElementName=rdo_layout_separate, Path=IsChecked}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                                <MultiDataTrigger>
+                                                                    <MultiDataTrigger.Conditions>
+                                                                        <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                                    </MultiDataTrigger.Conditions>
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </MultiDataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </StackPanel.Style>
+
+                                                    <!-- Sheet 1: Plans Sheet -->
+                                                    <Border x:Name="PlansSheetMockup" Width="290" Height="200" Background="{StaticResource T3.Surface}"
+                                                            BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12" Margin="8">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <Grid>
+                                                            <Canvas x:Name="plans_canvas" Margin="0" Background="Transparent" ClipToBounds="True"
+                                                                    MouseLeftButtonDown="mockup_mouse_down"
+                                                                    MouseMove="mockup_mouse_move"
+                                                                    MouseLeftButtonUp="mockup_mouse_up"/>
+                                                        </Grid>
+                                                    </Border>
+
+                                                    <!-- Sheet 2: Elevations Sheet -->
+                                                    <Border x:Name="ElevationsSheetMockup" Width="290" Height="200" Background="{StaticResource T3.Surface}"
+                                                            BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12" Margin="8">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <Grid>
+                                                            <Canvas x:Name="elevations_canvas" Margin="0" Background="Transparent" ClipToBounds="True"
+                                                                    MouseLeftButtonDown="mockup_mouse_down"
+                                                                    MouseMove="mockup_mouse_move"
+                                                                    MouseLeftButtonUp="mockup_mouse_up"/>
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Viewbox>
+                                    </Grid>
                                 </Grid>
                             </Border>
 
@@ -647,7 +757,7 @@
                                                 <ComboBoxItem Content="None"/>
                                             </ComboBox>
 
-                                            <Grid Margin="0,0,0,12">
+                                            <Grid Margin="0,0,0,8">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="8"/>
@@ -659,6 +769,41 @@
                                                          Style="{StaticResource T3.TextBox.Mono}"
                                                          TextChanged="mockup_setting_changed"/>
                                             </Grid>
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="8"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" x:Name="lbl_sheet_margin" Text="MARGIN (MM)" Style="{StaticResource T3.Caption}"
+                                                           VerticalAlignment="Center"/>
+                                                <TextBox x:Name="txt_sheet_margin_mm" Grid.Column="2" Text="20"
+                                                         Style="{StaticResource T3.TextBox.Mono}"
+                                                         TextChanged="mockup_setting_changed"/>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="8"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" x:Name="lbl_view_gap" Text="VIEW GAP (MM)" Style="{StaticResource T3.Caption}"
+                                                           VerticalAlignment="Center"/>
+                                                <TextBox x:Name="txt_view_gap_mm" Grid.Column="2" Text="15"
+                                                         Style="{StaticResource T3.TextBox.Mono}"
+                                                         TextChanged="mockup_setting_changed"/>
+                                            </Grid>
+
+                                            <TextBlock Text="OVERFLOW" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
+                                            <ComboBox x:Name="cmb_overflow_mode" Style="{StaticResource T3.ComboBox}"
+                                                      ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                      SelectedIndex="0" Margin="0,0,0,12"
+                                                      SelectionChanged="mockup_setting_changed">
+                                                <ComboBoxItem Content="Auto-Split to Next Sheet"/>
+                                                <ComboBoxItem Content="Keep 1 Sheet (Warn &amp; Suggest Scale)"/>
+                                            </ComboBox>
 
                                             <TextBlock Text="LAYOUT MODE" Style="{StaticResource T3.Caption}" Margin="0,0,0,8"/>
                                             <RadioButton x:Name="rdo_layout_combined" Content="Combined (Plan + Elevations)"

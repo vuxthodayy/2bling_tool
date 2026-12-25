@@ -19,6 +19,14 @@ from t3pro.Snippets._sheetgen_preview import (
     compute_elevation_2d_geometry,
     compute_section_box_3d,
 )
+from t3pro.Snippets._sheetgen_layout import (
+    DEFAULT_GAP_FT,
+    DEFAULT_MARGIN_FT,
+    OVERFLOW_AUTO_SPLIT,
+    ManualLayoutStore,
+    pack_views_on_sheets,
+    safe_view_scale,
+)
 
 # Printable margin inside the title block (~20 mm), shared by the dialog's
 # layout preview and the real placement so they can never drift apart.
@@ -516,7 +524,18 @@ DEFAULTS = {
     'top_offset_ft': None, 'bottom_offset_ft': None,
     'preview_configs': None,
     'strip_side': 'right', 'strip_ft': 70.0 / 304.8,
+    'margin_ft': SHEET_MARGIN_FT,
+    'gap_ft': DEFAULT_GAP_FT,
+    'overflow_mode': OVERFLOW_AUTO_SPLIT,
+    'manual_layouts': None,
 }
+
+
+def _is_valid_template_id(template_id):
+    """True when ``template_id`` is a usable Revit ElementId (not None / <None> / invalid)."""
+    if template_id is None or template_id == "" or template_id == "<None>":
+        return False
+    return eid_value(template_id) > 0
 
 
 class RoomSheetGen(object):
@@ -619,7 +638,7 @@ class RoomSheetGen(object):
         p_off = ev.get_Parameter(DB.BuiltInParameter.VIEWER_BOUND_OFFSET_FAR)
         if p_off:
             p_off.Set(max_dim / 2 + offset)
-        if elev_template_id:
+        if _is_valid_template_id(elev_template_id):
             ev.ViewTemplateId = elev_template_id
         return ev
 
@@ -696,7 +715,7 @@ class RoomSheetGen(object):
             vp.CropBoxVisible = self.opt['cropbox_visible']
             vp.CropBox = bbox
             vp.Name = name
-            if template_id:
+            if _is_valid_template_id(template_id):
                 vp.ViewTemplateId = template_id
         return vp
 
@@ -980,7 +999,7 @@ class RoomSheetGen(object):
                     p_off = vs.get_Parameter(DB.BuiltInParameter.VIEWER_BOUND_OFFSET_FAR)
                     if p_off:
                         p_off.Set(float(sec.far_clip_ft))
-                    if section_template_id:
+                    if _is_valid_template_id(section_template_id):
                         vs.ViewTemplateId = section_template_id
                 result['sections'].append(vs)
                 self.created += 1
@@ -1026,16 +1045,19 @@ class RoomSheetGen(object):
                 raise RuntimeError("Could not assign sheet number " + sheet_num)
         return sheet
 
-    def _place_viewport_centered(self, sheet, view_id, cx, cy, usable=None):
-        """Viewport at (cx, cy), nudged back inside the usable rect by its real
-        paper footprint. Returns the committed Viewport; raises on failure."""
+    def _place_viewport_centered(self, sheet, view_id, cx, cy, usable=None, preserve_exact=False):
+        """Viewport at (cx, cy). When ``preserve_exact`` is True (manual drag/align),
+        place verbatim via SetBoxCenter; otherwise nudge inside ``usable``."""
         DB = api()
         try:
             with transaction(self.doc, "Place Viewport"):
                 vp = DB.Viewport.Create(self.doc, sheet.Id, view_id, DB.XYZ(cx, cy, 0))
                 if vp is None:
                     raise RuntimeError("Revit did not create a viewport")
-                if usable is not None:
+                if preserve_exact:
+                    self.doc.Regenerate()
+                    vp.SetBoxCenter(DB.XYZ(cx, cy, 0))
+                elif usable is not None:
                     self.doc.Regenerate()
                     try:
                         box = vp.GetBoxOutline()
@@ -1058,8 +1080,99 @@ class RoomSheetGen(object):
 
     def _usable(self, sheet):
         x0, y0, w, h = self._get_sheet_rect(sheet)
-        return usable_rect(x0, y0, w, h, SHEET_MARGIN_FT, self.opt['strip_side'],
+        margin_ft = self.opt.get('margin_ft', SHEET_MARGIN_FT)
+        return usable_rect(x0, y0, w, h, margin_ft, self.opt['strip_side'],
                            self.opt['strip_ft'])
+
+    @staticmethod
+    def _view_paper_size(view):
+        """Estimate (w_ft, h_ft) on paper from view CropBox / Scale."""
+        try:
+            scale = float(safe_view_scale(getattr(view, 'Scale', 50), 50))
+            cb = view.CropBox
+            if cb is not None and cb.Min is not None and cb.Max is not None:
+                w = abs(float(cb.Max.X) - float(cb.Min.X)) / scale
+                h = abs(float(cb.Max.Y) - float(cb.Min.Y)) / scale
+                if w > 0.01 and h > 0.01:
+                    return w, h
+        except Exception:
+            pass
+        return 0.30, 0.25
+
+    def _build_layout_items(self, result):
+        """Build layout item dicts for _sheetgen_layout.pack_views_on_sheets."""
+        items = []
+        fp = result.get('floor_plan')
+        if fp is not None:
+            w, h = self._view_paper_size(fp)
+            items.append({
+                'key': 'floor_plan',
+                'kind': 'plan',
+                'title': 'Floor Plan',
+                'w_ft': w,
+                'h_ft': h,
+                'scale': safe_view_scale(getattr(fp, 'Scale', 50), 50),
+                'view': fp,
+            })
+        cp = result.get('ceiling_plan')
+        if cp is not None:
+            w, h = self._view_paper_size(cp)
+            items.append({
+                'key': 'ceiling_plan',
+                'kind': 'plan',
+                'title': 'Ceiling Plan',
+                'w_ft': w,
+                'h_ft': h,
+                'scale': safe_view_scale(getattr(cp, 'Scale', 50), 50),
+                'view': cp,
+            })
+        seen_elev_keys = set()
+        for idx, ev in enumerate(result.get('elevations') or [], 1):
+            label = direction_label(ev)
+            d_key = 'elev_{}'.format(label[0] if label else idx)
+            if d_key in seen_elev_keys:
+                d_key = 'elev_{}_{}'.format(label[0] if label else 'V', idx)
+            seen_elev_keys.add(d_key)
+            w, h = self._view_paper_size(ev)
+            items.append({
+                'key': d_key,
+                'kind': 'detail',
+                'title': 'Elev {}'.format(label),
+                'w_ft': w,
+                'h_ft': h,
+                'scale': safe_view_scale(getattr(ev, 'Scale', 50), 50),
+                'view': ev,
+            })
+        for idx, sec in enumerate(result.get('sections') or [], 1):
+            w, h = self._view_paper_size(sec)
+            items.append({
+                'key': 'sec_{}'.format(idx),
+                'kind': 'detail',
+                'title': 'Section {}'.format(idx),
+                'w_ft': w,
+                'h_ft': h,
+                'scale': safe_view_scale(getattr(sec, 'Scale', 50), 50),
+                'view': sec,
+            })
+        return items
+
+    def _get_manual_positions(self, room_item):
+        store = self.opt.get('manual_layouts')
+        if not store or room_item is None:
+            return {}
+        room = getattr(room_item, 'Element', None)
+        rid = eid_value(getattr(room, 'Id', None))
+        if rid < 0:
+            rid = getattr(room_item, 'RoomId', -1)
+        if hasattr(store, 'get_room_positions'):
+            return store.get_room_positions(rid)
+        if isinstance(store, dict):
+            return {
+                (sh_idx, vkey): pos
+                for (r_id, sh_idx, vkey), pos in store.items()
+                if r_id == rid
+            }
+        return {}
 
     @staticmethod
     def _plan_views(result):
@@ -1106,26 +1219,90 @@ class RoomSheetGen(object):
 
     def _layout_room_sheets(self, result, titleblock_id, combined):
         room_item = result['room_item']
-        has_plans = result.get('floor_plan') or result.get('ceiling_plan')
-        has_details = bool(self._detail_views(result))
-        sheets = []
+        items = self._build_layout_items(result)
+        if not items:
+            return []
+
+        margin_ft = self.opt.get('margin_ft', SHEET_MARGIN_FT)
+        gap_ft = self.opt.get('gap_ft', DEFAULT_GAP_FT)
+        strip_side = self.opt.get('strip_side', 'right')
+        strip_ft = self.opt.get('strip_ft', 0.0)
+        overflow_mode = self.opt.get('overflow_mode', OVERFLOW_AUTO_SPLIT)
+        manual_pos = self._get_manual_positions(room_item)
+
+        preset_size = self.opt.get('sheet_size_ft')
+        created_sheets = []
+        if preset_size:
+            plan = pack_views_on_sheets(
+                (0.0, 0.0, float(preset_size[0]), float(preset_size[1])),
+                items,
+                margin_ft=margin_ft,
+                strip_side=strip_side,
+                strip_ft=strip_ft,
+                gap_ft=gap_ft,
+                combined=combined,
+                overflow_mode=overflow_mode,
+                manual_positions=manual_pos,
+            )
+            for sh_spec in plan['sheets']:
+                sheet = self._create_sheet(
+                    room_item, titleblock_id,
+                    name_suffix=sh_spec['name_suffix'],
+                    num_suffix=sh_spec['num_suffix'],
+                )
+                rx0, ry0, rw, rh = self._get_sheet_rect(sheet)
+                usable = usable_rect(rx0, ry0, rw, rh, margin_ft, strip_side, strip_ft)
+                for it in sh_spec['items']:
+                    v = it['view']
+                    cx = rx0 + float(it['cx_ft'])
+                    cy = ry0 + float(it['cy_ft'])
+                    self._place_viewport_centered(
+                        sheet, v.Id, cx, cy, usable, preserve_exact=bool(it.get('manual')))
+                created_sheets.append(sheet)
+            return created_sheets
+
+        # Headless fallback: create sheet 0 first to probe real titleblock rect
+        has_plans = any(it['kind'] == 'plan' for it in items)
         if combined:
-            if has_plans or has_details:
-                sheet = self._create_sheet(room_item, titleblock_id)
-                self._layout_combined(result, sheet)
-                sheets.append(sheet)
-            return sheets
-        p_sheet = e_sheet = None
-        if has_plans:
-            p_sheet = self._create_sheet(room_item, titleblock_id,
-                                         name_suffix="Plans", num_suffix="P")
-            sheets.append(p_sheet)
-        if has_details:
-            e_sheet = self._create_sheet(room_item, titleblock_id,
-                                         name_suffix="Elevations", num_suffix="E")
-            sheets.append(e_sheet)
-        self._layout_separate(result, p_sheet, e_sheet)
-        return sheets
+            base_name_suf, base_num_suf = "", ""
+        elif has_plans:
+            base_name_suf, base_num_suf = "Plans", "P"
+        else:
+            base_name_suf, base_num_suf = "Elevations", "E"
+        sheet0 = self._create_sheet(
+            room_item, titleblock_id,
+            name_suffix=base_name_suf,
+            num_suffix=base_num_suf,
+        )
+        rect0 = self._get_sheet_rect(sheet0)
+        plan = pack_views_on_sheets(
+            rect0,
+            items,
+            margin_ft=margin_ft,
+            strip_side=strip_side,
+            strip_ft=strip_ft,
+            gap_ft=gap_ft,
+            combined=combined,
+            overflow_mode=overflow_mode,
+            manual_positions=manual_pos,
+        )
+        for idx, sh_spec in enumerate(plan['sheets']):
+            if idx == 0:
+                sheet = sheet0
+            else:
+                sheet = self._create_sheet(
+                    room_item, titleblock_id,
+                    name_suffix=sh_spec['name_suffix'],
+                    num_suffix=sh_spec['num_suffix'],
+                )
+            usable = self._usable(sheet)
+            for it in sh_spec['items']:
+                v = it['view']
+                self._place_viewport_centered(
+                    sheet, v.Id, float(it['cx_ft']), float(it['cy_ft']),
+                    usable, preserve_exact=bool(it.get('manual')))
+            created_sheets.append(sheet)
+        return created_sheets
 
     # ── dry run ─────────────────────────────────────────────────────────────
     def plan(self, room_item, layout=None):
