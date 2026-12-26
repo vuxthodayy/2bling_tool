@@ -71,7 +71,7 @@
                             <TextBlock Text="&#xE922;" Style="{StaticResource T3.Icon}"/>
                         </Button>
                         <Button x:Name="btn_close" Style="{StaticResource T3.WinClose}" ToolTip="Close"
-                                IsCancel="True" Click="close_button_clicked">
+                                Click="close_button_clicked">
                             <TextBlock Text="&#xE8BB;" Style="{StaticResource T3.Icon}"/>
                         </Button>
                     </StackPanel>
@@ -180,7 +180,9 @@
                                                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                                                   SelectionMode="Extended" IsReadOnly="False"
                                                   HorizontalScrollBarVisibility="Disabled"
-                                                  EnableRowVirtualization="True">
+                                                  EnableRowVirtualization="True"
+                                                  VirtualizingPanel.IsVirtualizing="True"
+                                                  VirtualizingPanel.VirtualizationMode="Recycling">
                                             <DataGrid.Columns>
                                                 <DataGridTemplateColumn Width="36"
                                                                         HeaderStyle="{StaticResource T3.DataGridColumnHeader.Check}"

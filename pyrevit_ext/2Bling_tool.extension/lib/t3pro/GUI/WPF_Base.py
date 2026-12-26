@@ -582,6 +582,8 @@ class T3WPFWindow(Window):
     Universal WPF Window base class supporting both CPython 3 and IronPython.
     """
 
+    CLOSE_ON_ESCAPE = True
+
     def __init__(self, xaml_source, literal_string=False, handle_esc=True, set_owner=True):
         try:
             Window.__init__(self)
@@ -1470,6 +1472,8 @@ class T3WPFWindow(Window):
         self._wire_window_controls()
 
     def _handle_esc_key(self, sender, args):
+        if not getattr(self, 'CLOSE_ON_ESCAPE', True):
+            return
         try:
             if args.Key == Key.Escape:
                 self.Close()

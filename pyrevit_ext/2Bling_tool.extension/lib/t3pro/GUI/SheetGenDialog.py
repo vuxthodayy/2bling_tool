@@ -48,7 +48,7 @@ clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
 
-from System import Action
+from System import Action, TimeSpan
 from System.Windows import (
     WindowState, Visibility, Thickness, CornerRadius,
     HorizontalAlignment, VerticalAlignment, FontWeights,
@@ -60,7 +60,7 @@ from System.Windows.Media import (
     SolidColorBrush, Color, VisualTreeHelper, Visual, DoubleCollection, PointCollection,
 )
 from System.Windows.Shapes import Line, Rectangle, Ellipse, Polygon, Polyline
-from System.Windows.Threading import DispatcherPriority
+from System.Windows.Threading import DispatcherPriority, DispatcherTimer
 
 from pyrevit import revit, DB, forms, script
 from Autodesk.Revit.DB import (
@@ -190,11 +190,19 @@ class RoomItem(object):
         # Quantity to generate
         self.GenQty = 1
 
+        # Pre-indexed lowercase search blob (zero Revit API calls during filtering)
+        self._search_blob = " ".join(
+            str(part).lower()
+            for part in (self.Number, self.Name, self.RoomType, self.Level)
+            if part
+        )
+
 
 class CreateRoomPlanWindow(T3WPFWindow):
     """WPF window for creating plan views from rooms."""
 
     WIRE_TEMPLATED_CLICKS = True
+    CLOSE_ON_ESCAPE = False
 
     # ProgressPauseMixin — SheetGen.xaml footer progress panel
     PP_PANEL      = "sg_progress_panel"
@@ -213,6 +221,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
         if uidoc_param:
             uidoc = uidoc_param
         self._initializing = True
+        self._filtering_rooms = False
+        self._search_timer = None
         T3WPFWindow.__init__(self, XAML_FILE)
         self._all_rooms = []
         self._first_sheet = None
@@ -244,6 +254,11 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._paper = paper_unit(self._unit)
         self._apply_units()
         self._wire_preview_events()
+        self._init_search_timer()
+        try:
+            self.Closing += self._on_window_closing
+        except Exception as ex:
+            self._log_sheetgen_error(ex)
         self._sync_template_panels()
         self._sync_all_cuts_summaries()
         self._update_status()
@@ -599,6 +614,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
     def room_selection_changed(self, sender, e):
         """Handle selected room change to open/update the interactive preview."""
+        if getattr(self, '_filtering_rooms', False):
+            return
         self._update_status()
         if hasattr(self, '_mockup_selected_keys'):
             self._mockup_selected_keys.clear()
@@ -774,7 +791,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
     def _open_preview_for_room(self, room_item):
         """Expand the preview panel FIRST, then load geometry and render ``room_item``."""
-        if room_item is None:
+        if getattr(self, '_filtering_rooms', False) or room_item is None:
             return
         self._preview_room = room_item
         try:
@@ -851,9 +868,12 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     self._drag_state = None
                     self._set_section_draw_mode(False)
                     self._redraw_room_preview()
-                    args.Handled = True
-                    return
-                self.Close()
+                elif self._preview_open and self._preview_room is not None:
+                    cfg = self._preview_configs.get(self._preview_room.RoomId)
+                    if cfg is not None and cfg.active_section_id is not None:
+                        cfg.active_section_id = None
+                        self._redraw_room_preview()
+                args.Handled = True
                 return
 
             if not self._preview_open or self._preview_room is None:
@@ -1777,6 +1797,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
     def _update_mockup(self, active_guides=None, guide_canvas=None):
         """Update the real-time interactive layout mockup from current settings."""
+        if getattr(self, '_filtering_rooms', False):
+            return
         if not hasattr(self, "_all_rooms"):
             return
         if not hasattr(self, "combined_canvas") or self.combined_canvas is None:
@@ -2192,21 +2214,63 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self.sync_header_checkbox(
             self.FindName("chk_all_room_datagrid"), self.room_datagrid, "IsSelected")
 
-    def search_changed(self, sender, e):
-        """Filter room list by search text."""
-        query = self.txt_search.Text.strip().upper()
-        if not query:
-            self.room_datagrid.ItemsSource = to_items_source(self._all_rooms)
-        else:
-            filtered = [
-                r for r in self._all_rooms
-                if query in r.Name.upper()
-                or query in r.Number.upper()
-                or query in (r.RoomType or "").upper()
-                or query in (r.Level or "").upper()
-            ]
+    def _init_search_timer(self):
+        """Create a 150 ms DispatcherTimer to debounce txt_search filtering."""
+        try:
+            timer = DispatcherTimer()
+            timer.Interval = TimeSpan.FromMilliseconds(150)
+            timer.Tick += self._on_search_timer_tick
+            self._search_timer = timer
+        except Exception as ex:
+            self._search_timer = None
+            self._log_sheetgen_error(ex)
+
+    def _stop_search_timer(self):
+        timer = getattr(self, '_search_timer', None)
+        if timer is not None:
+            try:
+                timer.Stop()
+            except Exception:
+                pass
+
+    def _on_window_closing(self, sender, e):
+        """Stop background UI timers when closing the window."""
+        self._stop_search_timer()
+
+    def _on_search_timer_tick(self, sender, e):
+        self._stop_search_timer()
+        self._apply_room_filter()
+
+    def _apply_room_filter(self):
+        """Filter room list using pre-indexed lowercase _search_blob (0 Revit API calls)."""
+        query = (getattr(self.txt_search, 'Text', None) or "").strip().lower()
+        self._filtering_rooms = True
+        try:
+            if not query:
+                filtered = self._all_rooms
+            else:
+                filtered = [
+                    r for r in self._all_rooms
+                    if query in getattr(r, '_search_blob', "")
+                ]
             self.room_datagrid.ItemsSource = to_items_source(filtered)
+        finally:
+            self._filtering_rooms = False
         self._update_status()
+
+    def search_changed(self, sender, e):
+        """Debounce txt_search filtering via 150 ms DispatcherTimer."""
+        if getattr(self, '_initializing', False):
+            return
+        timer = getattr(self, '_search_timer', None)
+        if timer is not None:
+            try:
+                timer.Stop()
+                timer.Start()
+                return
+            except Exception as ex:
+                self._log_sheetgen_error(ex)
+        self._apply_room_filter()
 
     # ── Main action ───────────────────────────────────
     def _log_sheetgen_error(self, ex):

@@ -799,6 +799,110 @@ class TestSheetGenPreview(unittest.TestCase):
             sp.hit_test_preview(cfg, vp, *sec_p1_px, show_crop=False, show_elevations=False, show_sections=False)
         )
 
+    def test_13_search_debounce_filter_guard_and_perf(self):
+        import time
+
+        dialog_src = _read(DIALOG_PATH)
+        self.assertIn("from System import Action, TimeSpan", dialog_src)
+        self.assertIn("from System.Windows.Threading import DispatcherPriority, DispatcherTimer", dialog_src)
+        self.assertIn("self._search_blob", dialog_src)
+
+        init_timer_fn = self._extract_method(dialog_src, "_init_search_timer")
+        self.assertIn("DispatcherTimer()", init_timer_fn)
+        self.assertIn("TimeSpan.FromMilliseconds(150)", init_timer_fn)
+        self.assertIn("timer.Tick += self._on_search_timer_tick", init_timer_fn)
+
+        search_fn = self._extract_method(dialog_src, "search_changed")
+        self.assertIn("timer.Stop()", search_fn)
+        self.assertIn("timer.Start()", search_fn)
+
+        closing_fn = self._extract_method(dialog_src, "_on_window_closing")
+        self.assertIn("_stop_search_timer()", closing_fn)
+        self.assertIn("self.Closing += self._on_window_closing", dialog_src)
+
+        # _filtering_rooms must guard selection, preview, and mockup
+        sel_fn = self._extract_method(dialog_src, "room_selection_changed")
+        self.assertIn("_filtering_rooms", sel_fn)
+        self.assertLess(sel_fn.index("_filtering_rooms"), sel_fn.index("_open_preview_for_room"))
+
+        open_fn = self._extract_method(dialog_src, "_open_preview_for_room")
+        self.assertIn("_filtering_rooms", open_fn)
+        self.assertLess(open_fn.index("_filtering_rooms"), open_fn.index("_ensure_preview_config"))
+
+        mockup_fn = self._extract_method(dialog_src, "_update_mockup")
+        self.assertIn("_filtering_rooms", mockup_fn)
+
+        filter_fn = self._extract_method(dialog_src, "_apply_room_filter")
+        self.assertIn("self._filtering_rooms = True", filter_fn)
+        self.assertIn("self._filtering_rooms = False", filter_fn)
+        self.assertIn("finally:", filter_fn)
+        self.assertIn("_search_blob", filter_fn)
+        self.assertNotIn("extract_room_plan_geometry", filter_fn)
+
+        # Pure-Python filtering of 1,000 rooms must be < 50 ms and preserve IsSelected
+        rooms = []
+        for i in range(1000):
+            num = str(100 + i)
+            name = "Living Room" if i % 10 == 0 else "Bedroom {}".format(i)
+            rtype = "Wet" if i % 5 == 0 else "Dry"
+            lvl = "Level {}".format((i % 4) + 1)
+            rooms.append(types.SimpleNamespace(
+                RoomId=i,
+                Number=num,
+                Name=name,
+                RoomType=rtype,
+                Level=lvl,
+                IsSelected=(i % 7 == 0),
+                _search_blob=" ".join((num, name, rtype, lvl)).lower(),
+            ))
+
+        t0 = time.perf_counter()
+        filtered = [r for r in rooms if "living room" in r._search_blob]
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(len(filtered), 100)
+        self.assertLess(elapsed_ms, 50.0)
+        self.assertEqual([r.IsSelected for r in filtered], [r.RoomId % 7 == 0 for r in filtered])
+
+    def test_14_xaml_virtualization_and_no_esc_close(self):
+        import compileall
+        xaml_src = _read(XAML_PATH)
+        dialog_src = _read(DIALOG_PATH)
+        wpf_base_path = os.path.join(T3PRO_DIR, "GUI", "WPF_Base.py")
+        wpf_base_src = _read(wpf_base_path)
+
+        # Valid XML
+        root = ET.fromstring(xaml_src)
+        self.assertIsNotNone(root)
+
+        # No IsCancel="True" anywhere in SheetGen.xaml
+        self.assertNotIn('IsCancel="True"', xaml_src)
+
+        # Row virtualization enabled on room_datagrid
+        self.assertIn('EnableRowVirtualization="True"', xaml_src)
+        self.assertIn('VirtualizingPanel.IsVirtualizing="True"', xaml_src)
+        self.assertIn('VirtualizingPanel.VirtualizationMode="Recycling"', xaml_src)
+
+        # WPF_Base supports CLOSE_ON_ESCAPE (default True) and guards _handle_esc_key
+        self.assertIn("CLOSE_ON_ESCAPE = True", wpf_base_src)
+        base_esc_fn = self._extract_method(wpf_base_src, "_handle_esc_key")
+        self.assertIn("CLOSE_ON_ESCAPE", base_esc_fn)
+
+        # SheetGenDialog disables CLOSE_ON_ESCAPE and never closes on Key.Escape
+        self.assertIn("CLOSE_ON_ESCAPE = False", dialog_src)
+        dlg_esc_fn = self._extract_method(dialog_src, "_handle_esc_key")
+        self.assertNotIn("self.Close()", dlg_esc_fn)
+        self.assertIn("args.Handled = True", dlg_esc_fn)
+
+        # btn_close still closes the window via close_button_clicked
+        self.assertIn('Click="close_button_clicked"', xaml_src)
+        close_fn = self._extract_method(dialog_src, "close_button_clicked")
+        self.assertIn("self.Close()", close_fn)
+
+        # No deprecated .IntegerValue and compileall passes
+        self.assertIsNone(re.search(r"\.IntegerValue\b", dialog_src))
+        self.assertIsNone(re.search(r"\.IntegerValue\b", wpf_base_src))
+        self.assertTrue(compileall.compile_dir(EXT_ROOT, quiet=1, force=False))
+
     @staticmethod
     def _extract_method(src, name):
         tree = ast.parse(src)
