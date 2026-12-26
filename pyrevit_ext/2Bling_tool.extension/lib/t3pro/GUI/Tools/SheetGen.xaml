@@ -255,76 +255,15 @@
                                                 <RowDefinition Height="*"/>
                                             </Grid.RowDefinitions>
 
-                                            <!-- Mini Toolbar -->
+                                            <!-- Mini Header -->
                                             <Border Grid.Row="0" Background="{StaticResource T3.SurfaceSunken}"
                                                     BorderBrush="{StaticResource T3.Border}" BorderThickness="0,0,0,1"
-                                                    Padding="10,5">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="lbl_preview_room" Grid.Column="0"
-                                                               Text="Select a room to preview"
-                                                               Style="{StaticResource T3.BodyStrong}"
-                                                               FontSize="{StaticResource T3.Size.Caption}"
-                                                               VerticalAlignment="Center"
-                                                               Margin="0,0,8,0"/>
-                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <Button x:Name="btn_add_elevation" Content="+ Elevation"
-                                                                Style="{StaticResource T3.Button.Secondary}"
-                                                                Height="24" MinWidth="0" Padding="8,0"
-                                                                FontSize="{StaticResource T3.Size.Caption}"
-                                                                Margin="0,0,6,0"
-                                                                ToolTip="Toggle interior elevation marker (4 directions) at room center"
-                                                                Click="add_elevation_clicked"/>
-                                                        <ToggleButton x:Name="btn_add_section" Content="+ Section"
-                                                                      Height="24" Padding="8,0" Margin="0,0,6,0"
-                                                                      Cursor="Hand" FocusVisualStyle="{x:Null}"
-                                                                      FontFamily="{StaticResource T3.Font}"
-                                                                      FontSize="{StaticResource T3.Size.Caption}"
-                                                                      FontWeight="SemiBold"
-                                                                      ToolTip="Draw a section line (click-drag A&#x2192;B; hold Shift for free angle; Esc to exit)"
-                                                                      Checked="add_section_toggled"
-                                                                      Unchecked="add_section_toggled">
-                                                            <ToggleButton.Template>
-                                                                <ControlTemplate TargetType="ToggleButton">
-                                                                    <Border x:Name="bd"
-                                                                            Background="{StaticResource T3.Surface}"
-                                                                            BorderBrush="{StaticResource T3.Border}"
-                                                                            BorderThickness="1"
-                                                                            CornerRadius="{StaticResource T3.R.Control}"
-                                                                            Padding="{TemplateBinding Padding}">
-                                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                                    </Border>
-                                                                    <ControlTemplate.Triggers>
-                                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource T3.SurfaceSunken}"/>
-                                                                        </Trigger>
-                                                                        <Trigger Property="IsChecked" Value="True">
-                                                                            <Setter TargetName="bd" Property="Background" Value="#16A34A"/>
-                                                                            <Setter TargetName="bd" Property="BorderBrush" Value="#15803D"/>
-                                                                            <Setter Property="Foreground" Value="White"/>
-                                                                        </Trigger>
-                                                                    </ControlTemplate.Triggers>
-                                                                </ControlTemplate>
-                                                            </ToggleButton.Template>
-                                                        </ToggleButton>
-                                                        <Button x:Name="btn_reset_preview" Content="Reset"
-                                                                Style="{StaticResource T3.Button.Ghost}"
-                                                                Height="24" MinWidth="0" Padding="8,0"
-                                                                FontSize="{StaticResource T3.Size.Caption}"
-                                                                Margin="0,0,4,0"
-                                                                ToolTip="Reset crop, elevations and sections for this room"
-                                                                Click="reset_preview_clicked"/>
-                                                        <Button x:Name="btn_hide_preview" Content="&#x25BC;"
-                                                                Style="{StaticResource T3.Button.Ghost}"
-                                                                Height="24" MinWidth="28" Padding="6,0"
-                                                                FontSize="10"
-                                                                ToolTip="Hide Preview"
-                                                                Click="hide_preview_clicked"/>
-                                                    </StackPanel>
-                                                </Grid>
+                                                    Padding="10,6">
+                                                <TextBlock x:Name="lbl_preview_room"
+                                                           Text="Select a room to preview"
+                                                           Style="{StaticResource T3.BodyStrong}"
+                                                           FontSize="{StaticResource T3.Size.Caption}"
+                                                           VerticalAlignment="Center"/>
                                             </Border>
 
                                             <!-- Canvas Host -->
@@ -347,7 +286,7 @@
                                                         BorderThickness="1"
                                                         IsHitTestVisible="False">
                                                     <TextBlock x:Name="lbl_preview_hint"
-                                                               Text="Wheel: Zoom &#xB7; Mid-drag: Pan &#xB7; Backspace: Flip &#xB7; Del: Delete"
+                                                               Text="Wheel: Zoom &#xB7; Mid-drag: Pan &#xB7; Shift+Drag: New Section &#xB7; Backspace: Flip &#xB7; Del: Delete"
                                                                FontFamily="{StaticResource T3.Font}"
                                                                FontSize="10.5"
                                                                Foreground="{StaticResource T3.TextMuted}"/>
@@ -366,39 +305,50 @@
                                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                               Padding="16">
                                     <StackPanel>
-                                        <!-- Plan Type Card -->
+                                        <!-- Plan Type + Inline Contextual View Templates -->
                                         <TextBlock Text="PLAN TYPE" Style="{StaticResource T3.Label}" Margin="0,0,0,8"/>
+
                                         <CheckBox x:Name="chk_floor_plan" Content="Floor Plan"
                                                   Style="{StaticResource T3.CheckBox}" IsChecked="True"
-                                                  Margin="0,0,0,8" Checked="mockup_setting_changed" Unchecked="mockup_setting_changed"/>
+                                                  Margin="0,0,0,2"/>
+                                        <StackPanel x:Name="pnl_plan_template" Margin="22,2,0,6" Visibility="Visible">
+                                            <ComboBox x:Name="cmb_plan_template" Style="{StaticResource T3.ComboBox}"
+                                                      ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                      ToolTip="View template for Floor Plan (optional)"
+                                                      SelectionChanged="mockup_setting_changed"/>
+                                        </StackPanel>
+
                                         <CheckBox x:Name="chk_ceiling_plan" Content="Ceiling Plan"
-                                                  Style="{StaticResource T3.CheckBox}"
-                                                  Margin="0,0,0,8" Checked="mockup_setting_changed" Unchecked="mockup_setting_changed"/>
-                                        <CheckBox x:Name="chk_elevations" Content="Interior Elevations"
-                                                  Style="{StaticResource T3.CheckBox}"
-                                                  Margin="0,0,0,16" Checked="mockup_setting_changed" Unchecked="mockup_setting_changed"/>
+                                                  Style="{StaticResource T3.CheckBox}" IsChecked="False"
+                                                  Margin="0,0,0,2"/>
+                                        <StackPanel x:Name="pnl_rcp_template" Margin="22,2,0,6" Visibility="Collapsed">
+                                            <ComboBox x:Name="cmb_rcp_template" Style="{StaticResource T3.ComboBox}"
+                                                      ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                      ToolTip="View template for Ceiling Plan (optional)"
+                                                      SelectionChanged="mockup_setting_changed"/>
+                                        </StackPanel>
 
-                                        <!-- View Templates Card -->
-                                        <TextBlock Text="VIEW TEMPLATES" Style="{StaticResource T3.Label}" Margin="0,0,0,8"/>
-                                        <TextBlock Text="FLOOR PLAN" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
-                                        <ComboBox x:Name="cmb_plan_template" Style="{StaticResource T3.ComboBox}"
-                                                  ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
-                                                  Margin="0,0,0,12" SelectionChanged="mockup_setting_changed"/>
+                                        <CheckBox x:Name="chk_elevations" Content="Elevation"
+                                                  Style="{StaticResource T3.CheckBox}" IsChecked="False"
+                                                  Margin="0,0,0,2"/>
+                                        <StackPanel x:Name="pnl_elev_template" Margin="22,2,0,6" Visibility="Collapsed">
+                                            <ComboBox x:Name="cmb_elev_template" Style="{StaticResource T3.ComboBox}"
+                                                      ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                      ToolTip="View template for Elevation (optional)"
+                                                      SelectionChanged="mockup_setting_changed"/>
+                                        </StackPanel>
 
-                                        <TextBlock Text="CEILING PLAN" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
-                                        <ComboBox x:Name="cmb_rcp_template" Style="{StaticResource T3.ComboBox}"
-                                                  ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
-                                                  Margin="0,0,0,12" SelectionChanged="mockup_setting_changed"/>
+                                        <CheckBox x:Name="chk_sections" Content="Section"
+                                                  Style="{StaticResource T3.CheckBox}" IsChecked="False"
+                                                  Margin="0,0,0,2"/>
+                                        <StackPanel x:Name="pnl_section_template" Margin="22,2,0,6" Visibility="Collapsed">
+                                            <ComboBox x:Name="cmb_section_template" Style="{StaticResource T3.ComboBox}"
+                                                      ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
+                                                      ToolTip="View template for Section (optional)"
+                                                      SelectionChanged="mockup_setting_changed"/>
+                                        </StackPanel>
 
-                                        <TextBlock Text="ELEVATIONS" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
-                                        <ComboBox x:Name="cmb_elev_template" Style="{StaticResource T3.ComboBox}"
-                                                  ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
-                                                  Margin="0,0,0,12" SelectionChanged="mockup_setting_changed"/>
-
-                                        <TextBlock Text="SECTION TEMPLATE" Style="{StaticResource T3.Caption}" Margin="0,0,0,4"/>
-                                        <ComboBox x:Name="cmb_section_template" Style="{StaticResource T3.ComboBox}"
-                                                  ItemContainerStyle="{StaticResource T3.ComboBoxItem}"
-                                                  Margin="0,0,0,16" SelectionChanged="mockup_setting_changed"/>
+                                        <Border Height="1" Background="{StaticResource T3.Border}" Margin="0,8,0,12"/>
 
                                         <!-- Options Card -->
                                         <TextBlock Text="OPTIONS" Style="{StaticResource T3.Label}" Margin="0,0,0,8"/>
@@ -484,7 +434,7 @@
                                         <Border Style="{StaticResource T3.Callout}">
                                             <StackPanel>
                                                 <TextBlock Text="Tips:" Style="{StaticResource T3.BodyStrong}" Margin="0,0,0,4"/>
-                                                <TextBlock Text="Select rooms and choose plan types. Interior Elevations creates views for all boundary walls."
+                                                <TextBlock Text="Select rooms and choose plan types. Check Elevation or Section to edit cuts in the Preview."
                                                            Style="{StaticResource T3.Body.Secondary}" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
@@ -606,7 +556,7 @@
                                     <!-- Row 2: Sheet Canvas Host -->
                                     <Grid Grid.Row="2">
                                         <!-- Fallback Text when all view types are unchecked -->
-                                        <TextBlock Text="Select view types (Floor Plan, Ceiling Plan, or Elevations) to preview sheet layouts"
+                                        <TextBlock Text="Select view types (Floor Plan, Ceiling Plan, Elevation, or Section) to preview sheet layouts"
                                                    Margin="32">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock" BasedOn="{StaticResource T3.Empty}">
@@ -617,6 +567,7 @@
                                                                 <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
                                                                 <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
                                                                 <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                                <Condition Binding="{Binding ElementName=chk_sections, Path=IsChecked}" Value="False"/>
                                                             </MultiDataTrigger.Conditions>
                                                             <Setter Property="Visibility" Value="Visible"/>
                                                         </MultiDataTrigger>
@@ -642,6 +593,7 @@
                                                                         <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
                                                                         <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
                                                                         <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_sections, Path=IsChecked}" Value="False"/>
                                                                     </MultiDataTrigger.Conditions>
                                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                                 </MultiDataTrigger>
@@ -670,6 +622,7 @@
                                                                         <Condition Binding="{Binding ElementName=chk_floor_plan, Path=IsChecked}" Value="False"/>
                                                                         <Condition Binding="{Binding ElementName=chk_ceiling_plan, Path=IsChecked}" Value="False"/>
                                                                         <Condition Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="False"/>
+                                                                        <Condition Binding="{Binding ElementName=chk_sections, Path=IsChecked}" Value="False"/>
                                                                     </MultiDataTrigger.Conditions>
                                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                                 </MultiDataTrigger>
@@ -701,7 +654,7 @@
                                                         </Grid>
                                                     </Border>
 
-                                                    <!-- Sheet 2: Elevations Sheet -->
+                                                    <!-- Sheet 2: Elevations / Sections Sheet -->
                                                     <Border x:Name="ElevationsSheetMockup" Width="290" Height="200" Background="{StaticResource T3.Surface}"
                                                             BorderBrush="{StaticResource T3.BorderStrong}" BorderThickness="1" CornerRadius="12" Margin="8">
                                                         <Border.Style>
@@ -709,6 +662,9 @@
                                                                 <Setter Property="Visibility" Value="Collapsed"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding ElementName=chk_elevations, Path=IsChecked}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding ElementName=chk_sections, Path=IsChecked}" Value="True">
                                                                         <Setter Property="Visibility" Value="Visible"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>

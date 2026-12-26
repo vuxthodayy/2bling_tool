@@ -436,6 +436,8 @@ class TestSheetGenLayout(unittest.TestCase):
             if el.attrib.get(x_ns + "Name") or el.attrib.get("Name")
         }
         required = {
+            "chk_floor_plan", "chk_ceiling_plan", "chk_elevations", "chk_sections",
+            "pnl_plan_template", "pnl_rcp_template", "pnl_elev_template", "pnl_section_template",
             "cmb_plan_template", "cmb_rcp_template", "cmb_elev_template", "cmb_section_template",
             "lbl_sheet_margin", "txt_sheet_margin_mm",
             "lbl_view_gap", "txt_view_gap_mm",

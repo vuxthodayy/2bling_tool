@@ -460,6 +460,7 @@ class TestSheetGenPreview(unittest.TestCase):
                 "floor": True,
                 "ceiling": True,
                 "elevations": True,
+                "sections": True,
                 "floor_type_id": 1,
                 "ceiling_type_id": 2,
                 "elevation_type_id": 3,
@@ -488,6 +489,35 @@ class TestSheetGenPreview(unittest.TestCase):
             self.assertEqual(len(res["sections"]), 1)
             self.assertEqual(res["sections"][0].Name, "SECTION - Living - 1 (101)")
 
+            # When elevations=False and sections=False, neither is created even if cfg has them
+            gen_off = sg.RoomSheetGen(doc, {
+                "floor": False,
+                "ceiling": False,
+                "elevations": False,
+                "sections": False,
+                "floor_type_id": 1,
+                "ceiling_type_id": 2,
+                "elevation_type_id": 3,
+                "section_type_id": 4,
+                "offset_ft": 1.0,
+                "preview_configs": {999: cfg},
+            })
+            res_off = gen_off.create_room(room_item)
+            self.assertEqual(res_off["elevations"], [])
+            self.assertEqual(res_off["sections"], [])
+
+            # When sections=True and no preview_cfg exists, 1 default right-handed section is created
+            gen_def_sec = sg.RoomSheetGen(doc, {
+                "floor": False,
+                "ceiling": False,
+                "elevations": False,
+                "sections": True,
+                "section_type_id": 4,
+                "offset_ft": 1.0,
+            })
+            res_def_sec = gen_def_sec.create_room(room_item)
+            self.assertEqual(len(res_def_sec["sections"]), 1)
+
             # slot_centers supports > 4 combined detail views
             plans_c, det_c = sg.slot_centers((0.0, 0.0, 10.0, 6.0), 2, True, detail_count=6)
             self.assertEqual(len(plans_c), 2)
@@ -508,21 +538,58 @@ class TestSheetGenPreview(unittest.TestCase):
             "btn_toggle_preview",
             "rooms_split_grid", "row_room_grid", "row_preview_splitter", "row_room_preview",
             "preview_splitter", "room_preview_panel", "lbl_preview_room", "lbl_preview_hint",
-            "btn_add_elevation", "btn_add_section", "btn_reset_preview", "btn_hide_preview",
-            "room_preview_canvas", "cmb_section_template",
+            "room_preview_canvas",
+            "chk_floor_plan", "chk_ceiling_plan", "chk_elevations", "chk_sections",
+            "pnl_plan_template", "pnl_rcp_template", "pnl_elev_template", "pnl_section_template",
+            "cmb_plan_template", "cmb_rcp_template", "cmb_elev_template", "cmb_section_template",
             "lbl_top_offset", "txt_top_offset", "lbl_bottom_offset", "txt_bottom_offset",
         }
         self.assertFalse(required_new - names, "Missing x:Names: {}".format(sorted(required_new - names)))
 
+        removed_header_btns = {
+            "btn_add_elevation", "btn_add_section", "btn_reset_preview", "btn_hide_preview",
+        }
+        self.assertFalse(removed_header_btns & names,
+                         "Removed preview header buttons still present: {}".format(sorted(removed_header_btns & names)))
+
+        # Verify PLAN TYPE labels, defaults, and inline template panel visibility
+        by_name = {
+            (el.attrib.get(x_ns + "Name") or el.attrib.get("Name")): el
+            for el in root.iter()
+            if el.attrib.get(x_ns + "Name") or el.attrib.get("Name")
+        }
+        self.assertEqual(by_name["chk_floor_plan"].attrib.get("Content"), "Floor Plan")
+        self.assertEqual(by_name["chk_floor_plan"].attrib.get("IsChecked"), "True")
+        self.assertEqual(by_name["chk_ceiling_plan"].attrib.get("Content"), "Ceiling Plan")
+        self.assertEqual(by_name["chk_ceiling_plan"].attrib.get("IsChecked"), "False")
+        self.assertEqual(by_name["chk_elevations"].attrib.get("Content"), "Elevation")
+        self.assertEqual(by_name["chk_elevations"].attrib.get("IsChecked"), "False")
+        self.assertEqual(by_name["chk_sections"].attrib.get("Content"), "Section")
+        self.assertEqual(by_name["chk_sections"].attrib.get("IsChecked"), "False")
+
+        self.assertEqual(by_name["pnl_plan_template"].attrib.get("Visibility"), "Visible")
+        self.assertEqual(by_name["pnl_rcp_template"].attrib.get("Visibility"), "Collapsed")
+        self.assertEqual(by_name["pnl_elev_template"].attrib.get("Visibility"), "Collapsed")
+        self.assertEqual(by_name["pnl_section_template"].attrib.get("Visibility"), "Collapsed")
+
         xaml_src = _read(XAML_PATH)
         self.assertNotIn("T3Lab", xaml_src)
+        self.assertNotIn('Text="VIEW TEMPLATES"', xaml_src)
         self.assertIn('Binding="{Binding CutsSummary}"', xaml_src)
+        self.assertIn("Shift+Drag: New Section", xaml_src)
 
         for path in (PREVIEW_MOD_PATH, SHEETGEN_PATH, DIALOG_PATH):
             src = _read(path)
             self.assertIsNone(re.search(r"\.IntegerValue\b", src), ".IntegerValue in " + path)
 
         dialog_src = _read(DIALOG_PATH)
+        for old_sym in ("btn_add_elevation", "btn_add_section", "btn_reset_preview", "btn_hide_preview",
+                        "add_elevation_clicked", "add_section_toggled", "reset_preview_clicked",
+                        "_add_dim_badge", "Crop {}x{} mm", "W {} / D {} mm"):
+            self.assertNotIn(old_sym, dialog_src, "Stale reference left in SheetGenDialog.py: " + old_sym)
+        hdr_fn = self._extract_method(dialog_src, "_update_preview_header")
+        self.assertNotIn("mm", hdr_fn)
+        self.assertIn('"#{} - {}{}"', hdr_fn)
         self.assertIn("isinstance(focused, TextBox)", dialog_src)
         self.assertIn("Key.Back", dialog_src)
         self.assertIn("Key.Delete", dialog_src)
@@ -586,8 +653,17 @@ class TestSheetGenPreview(unittest.TestCase):
         for evt in ("ctrl.SelectionChanged += handler",
                     "ctrl.PreviewMouseLeftButtonDown += handler",
                     "ctrl.SizeChanged += handler",
-                    "ctrl.Click += handler"):
+                    "ctrl.Click += handler",
+                    "chk.Checked += self.plan_type_changed",
+                    "chk.Unchecked += self.plan_type_changed",
+                    "chk_crop.Checked += self.cropbox_visible_changed",
+                    "chk_crop.Unchecked += self.cropbox_visible_changed"):
             self.assertIn(evt, dialog_src)
+
+        crop_fn = self._extract_method(dialog_src, "_should_show_crop_box")
+        self.assertIn("chk_floor_plan", crop_fn)
+        self.assertIn("chk_ceiling_plan", crop_fn)
+        self.assertIn("chk_cropbox_visible", crop_fn)
 
         # All 4 templates cleared and default to "<None>" (SelectedIndex = 0)
         tpl_fn = self._extract_method(dialog_src, "_load_view_templates")
@@ -661,6 +737,67 @@ class TestSheetGenPreview(unittest.TestCase):
         self.assertGreater(geom["room_z"][1], geom["room_z"][0])
         self.assertGreater(captured["max"].Z, captured["min"].Z)
         self.assertTrue(any("GetBoundarySegments" in w for w in geom["warnings"]))
+
+    def test_12_default_section_visibility_hit_test_and_offset_sync(self):
+        cfg = sp.RoomPreviewConfig(42, (0.0, 0.0, 12.0, 10.0), offset_ft=2.0, room_z=(0.0, 9.0))
+        self.assertEqual(cfg.sections, [])
+        self.assertEqual(cfg.cuts_summary(show_elevations=False, show_sections=False), u"\u2014")
+        self.assertEqual(cfg.cuts_summary(show_elevations=True, show_sections=False), "4E")
+
+        sec = cfg.ensure_default_section()
+        self.assertIsNotNone(sec)
+        self.assertFalse(sec.custom)
+        self.assertAlmostEqual(sec.p1[0], -1.0)
+        self.assertAlmostEqual(sec.p2[0], 13.0)
+        self.assertAlmostEqual(sec.p1[1], 5.0)
+        self.assertAlmostEqual(sec.p2[1], 5.0)
+        self.assertAlmostEqual(sec.far_clip_ft, 7.0)  # half depth (5) + offset (2)
+        self.assertEqual(cfg.cuts_summary(show_elevations=True, show_sections=True), "4E + 1S")
+        self.assertEqual(cfg.cuts_summary(show_elevations=False, show_sections=True), "1S")
+
+        # Default section box must be right-handed (det == +1)
+        box = sp.compute_section_box_3d(sec, -2.0, 11.0)
+        self.assertAlmostEqual(_det3(box["basis_x"], box["basis_y"], box["basis_z"]), 1.0, places=6)
+
+        # Live offset sync updates non-custom crop, elevations, and default section
+        cfg.sync_default_offset(4.0)
+        self.assertEqual(cfg.crop_rect, (-4.0, -4.0, 16.0, 14.0))
+        self.assertAlmostEqual(cfg.elevations["N"].far_clip_ft, 9.0)
+        self.assertAlmostEqual(sec.p1[0], -2.0)
+        self.assertAlmostEqual(sec.p2[0], 14.0)
+        self.assertAlmostEqual(sec.far_clip_ft, 9.0)
+
+        # Visibility-aware hit-testing disables hidden layers completely
+        vp = sp.CanvasViewport(500.0, 400.0)
+        vp.fit_to_rect(-6.0, -6.0, 18.0, 16.0, padding_px=20.0)
+
+        crop_left_px = vp.world_to_canvas(cfg.crop_rect[0], 5.0)
+        self.assertEqual(
+            sp.hit_test_preview(cfg, vp, *crop_left_px, show_crop=True, show_elevations=False, show_sections=False)["kind"],
+            "crop_edge",
+        )
+        self.assertIsNone(
+            sp.hit_test_preview(cfg, vp, *crop_left_px, show_crop=False, show_elevations=False, show_sections=False)
+        )
+
+        mcx, mcy = vp.world_to_canvas(*cfg.marker_center)
+        ui = sp.elevation_marker_ui_positions(mcx, mcy)
+        self.assertEqual(
+            sp.hit_test_preview(cfg, vp, *ui["E"]["checkbox"], show_elevations=True)["kind"],
+            "elev_checkbox",
+        )
+        self.assertIsNone(
+            sp.hit_test_preview(cfg, vp, *ui["E"]["checkbox"], show_crop=False, show_elevations=False, show_sections=False)
+        )
+
+        sec_p1_px = vp.world_to_canvas(*sec.p1)
+        self.assertEqual(
+            sp.hit_test_preview(cfg, vp, *sec_p1_px, show_sections=True)["kind"],
+            "section_handle",
+        )
+        self.assertIsNone(
+            sp.hit_test_preview(cfg, vp, *sec_p1_px, show_crop=False, show_elevations=False, show_sections=False)
+        )
 
     @staticmethod
     def _extract_method(src, name):

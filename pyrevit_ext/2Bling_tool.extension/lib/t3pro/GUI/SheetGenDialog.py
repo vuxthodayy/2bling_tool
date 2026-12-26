@@ -185,7 +185,7 @@ class RoomItem(object):
             self.FloorPlanCount = 0
 
         # Preview cuts summary shown in DataGrid CUTS column
-        self.CutsSummary = "4E"
+        self.CutsSummary = u"\u2014"
 
         # Quantity to generate
         self.GenQty = 1
@@ -244,13 +244,15 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._paper = paper_unit(self._unit)
         self._apply_units()
         self._wire_preview_events()
+        self._sync_template_panels()
+        self._sync_all_cuts_summaries()
         self._update_status()
         self._update_mockup()
         self._initializing = False
 
     def _wire_preview_events(self):
-        """Attach preview triggers directly in Python so XAML regex wiring
-        cannot silently drop them on .NET 8 pythonnet."""
+        """Attach preview & plan-type triggers directly in Python so XAML regex
+        wiring cannot silently drop them on .NET 8 pythonnet."""
         pairs = (
             (getattr(self, 'room_datagrid', None), 'SelectionChanged', self.room_selection_changed),
             (getattr(self, 'room_datagrid', None), 'PreviewMouseLeftButtonDown', self.room_row_clicked),
@@ -271,6 +273,91 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     ctrl.Click += handler
             except Exception as ex:
                 self._report_preview_error("wire {}".format(evt_name), ex)
+
+        # Inline plan-type checkboxes (sync templates, preview, CUTS, mockup)
+        for chk_name in ('chk_floor_plan', 'chk_ceiling_plan', 'chk_elevations', 'chk_sections'):
+            chk = getattr(self, chk_name, None) or self.FindName(chk_name)
+            if chk is None:
+                continue
+            try:
+                chk.Checked += self.plan_type_changed
+                chk.Unchecked += self.plan_type_changed
+            except Exception as ex:
+                self._report_preview_error("wire {}".format(chk_name), ex)
+
+        # Show Crop Box checkbox (live redraw & hit-test toggle)
+        chk_crop = getattr(self, 'chk_cropbox_visible', None) or self.FindName('chk_cropbox_visible')
+        if chk_crop is not None:
+            try:
+                chk_crop.Checked += self.cropbox_visible_changed
+                chk_crop.Unchecked += self.cropbox_visible_changed
+            except Exception as ex:
+                self._report_preview_error("wire chk_cropbox_visible", ex)
+
+    def _is_checked(self, ctrl_name):
+        ctrl = getattr(self, ctrl_name, None) or self.FindName(ctrl_name)
+        return bool(getattr(ctrl, 'IsChecked', False)) if ctrl is not None else False
+
+    def _should_show_crop_box(self):
+        return (
+            (self._is_checked('chk_floor_plan') or self._is_checked('chk_ceiling_plan'))
+            and self._is_checked('chk_cropbox_visible')
+        )
+
+    def _sync_template_panels(self):
+        """Show inline View Template ComboBox only when its plan-type CheckBox is checked."""
+        mapping = (
+            ('chk_floor_plan', 'pnl_plan_template'),
+            ('chk_ceiling_plan', 'pnl_rcp_template'),
+            ('chk_elevations', 'pnl_elev_template'),
+            ('chk_sections', 'pnl_section_template'),
+        )
+        for chk_name, pnl_name in mapping:
+            pnl = getattr(self, pnl_name, None) or self.FindName(pnl_name)
+            if pnl is None:
+                continue
+            pnl.Visibility = Visibility.Visible if self._is_checked(chk_name) else Visibility.Collapsed
+
+    def _compute_cuts_summary(self, room_item):
+        show_elev = self._is_checked('chk_elevations')
+        show_sec = self._is_checked('chk_sections')
+        cfg = self._preview_configs.get(room_item.RoomId)
+        if cfg is not None:
+            return cfg.cuts_summary(show_elevations=show_elev, show_sections=show_sec)
+        if show_elev:
+            return "4E"
+        return u"\u2014"
+
+    def _sync_all_cuts_summaries(self):
+        if not hasattr(self, '_all_rooms'):
+            return
+        for item in self._all_rooms:
+            item.CutsSummary = self._compute_cuts_summary(item)
+        try:
+            self.room_datagrid.Items.Refresh()
+        except Exception as ex:
+            self._log_sheetgen_error(ex)
+
+    def plan_type_changed(self, sender, e):
+        """Sync inline template visibility, default section, preview, CUTS, and mockup."""
+        if getattr(self, '_initializing', False):
+            return
+        self._sync_template_panels()
+        if self._is_checked('chk_sections') and self._preview_room is not None:
+            cfg, _geom = self._ensure_preview_config(self._preview_room)
+            if not cfg.sections:
+                cfg.ensure_default_section()
+        self._sync_all_cuts_summaries()
+        if self._preview_open:
+            self._redraw_room_preview()
+        self._update_mockup()
+
+    def cropbox_visible_changed(self, sender, e):
+        """Immediately show/hide the orange Crop Box on the preview canvas."""
+        if getattr(self, '_initializing', False):
+            return
+        if self._preview_open:
+            self._redraw_room_preview()
 
     def _apply_units(self):
         """Unit labels + defaults: crop offset in the project unit, header
@@ -499,7 +586,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         """Toolbar button: toggle interactive 2D room preview on/off."""
         try:
             if self._preview_open:
-                self.hide_preview_clicked(sender, e)
+                self._collapse_preview_panel()
                 return
             target = self._get_preview_room()
             if target is None:
@@ -648,7 +735,10 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 marker_center=geom['marker_center'],
             )
             self._preview_configs[rid] = cfg
-        room_item.CutsSummary = cfg.cuts_summary()
+        room_item.CutsSummary = cfg.cuts_summary(
+            show_elevations=self._is_checked('chk_elevations'),
+            show_sections=self._is_checked('chk_sections'),
+        )
         return cfg, geom
 
     def _sync_cuts_summary(self, room_item):
@@ -656,11 +746,14 @@ class CreateRoomPlanWindow(T3WPFWindow):
             return
         cfg = self._preview_configs.get(room_item.RoomId)
         if cfg is not None:
-            room_item.CutsSummary = cfg.cuts_summary()
+            room_item.CutsSummary = cfg.cuts_summary(
+                show_elevations=self._is_checked('chk_elevations'),
+                show_sections=self._is_checked('chk_sections'),
+            )
             try:
                 self.room_datagrid.Items.Refresh()
-            except Exception:
-                pass
+            except Exception as ex:
+                self._log_sheetgen_error(ex)
 
     def _fit_preview_viewport(self, cfg):
         """Fit viewport to the room crop rect expanded slightly for far-clip lines."""
@@ -675,12 +768,9 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._preview_viewport.fit_to_rect(x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y, padding_px=28.0)
 
     def _update_preview_header(self, room_item, cfg):
-        rx0, ry0, rx1, ry1 = cfg.room_bbox
-        w_mm = int(round((rx1 - rx0) * MM_PER_FT))
-        h_mm = int(round((ry1 - ry0) * MM_PER_FT))
         lvl = " ({})".format(room_item.Level) if room_item.Level else ""
-        self.lbl_preview_room.Text = "#{} - {}{}   {}x{} mm".format(
-            room_item.Number, room_item.Name, lvl, w_mm, h_mm)
+        self.lbl_preview_room.Text = "#{} - {}{}".format(
+            room_item.Number, room_item.Name, lvl)
 
     def _open_preview_for_room(self, room_item):
         """Expand the preview panel FIRST, then load geometry and render ``room_item``."""
@@ -699,6 +789,9 @@ class CreateRoomPlanWindow(T3WPFWindow):
 
         try:
             cfg, _geom = self._ensure_preview_config(room_item)
+            if self._is_checked('chk_sections') and not cfg.sections:
+                cfg.ensure_default_section()
+                self._sync_cuts_summary(room_item)
             self._update_preview_header(room_item, cfg)
             canvas = getattr(self, 'room_preview_canvas', None)
             cw = float(getattr(canvas, 'ActualWidth', 0.0) or 0.0)
@@ -711,7 +804,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         except Exception as ex:
             self._report_preview_error("open preview", ex)
 
-    def hide_preview_clicked(self, sender, e):
+    def _collapse_preview_panel(self):
         """Collapse the interactive room preview back to 100% DataGrid."""
         self._set_section_draw_mode(False)
         self._drag_state = None
@@ -736,46 +829,16 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._section_draw_mode = bool(active)
         self._temp_section_pts = None
         try:
-            self.btn_add_section.IsChecked = self._section_draw_mode
-        except Exception:
-            pass
-        try:
             self.room_preview_canvas.Cursor = Cursors.Cross if self._section_draw_mode else Cursors.Arrow
-        except Exception:
-            pass
+        except Exception as ex:
+            self._log_sheetgen_error(ex)
         try:
             if self._section_draw_mode:
-                self.lbl_preview_hint.Text = "Drag A\u2192B to draw Section \u00b7 Shift: free angle \u00b7 Esc: exit"
+                self.lbl_preview_hint.Text = "Drag A\u2192B to draw Section \u00b7 Esc: cancel"
             else:
-                self.lbl_preview_hint.Text = "Wheel: Zoom \u00b7 Mid-drag: Pan \u00b7 Backspace: Flip \u00b7 Del: Delete"
-        except Exception:
-            pass
-
-    def add_elevation_clicked(self, sender, e):
-        if self._preview_room is None:
-            return
-        cfg, _geom = self._ensure_preview_config(self._preview_room)
-        cfg.toggle_elevation_marker()
-        self._sync_cuts_summary(self._preview_room)
-        self._redraw_room_preview()
-        self._update_mockup()
-
-    def add_section_toggled(self, sender, e):
-        if getattr(self, '_initializing', False):
-            return
-        self._set_section_draw_mode(bool(self.btn_add_section.IsChecked))
-        self._redraw_room_preview()
-
-    def reset_preview_clicked(self, sender, e):
-        if self._preview_room is None:
-            return
-        cfg, _geom = self._ensure_preview_config(self._preview_room)
-        cfg.reset_all(self._get_offset())
-        self._set_section_draw_mode(False)
-        self._sync_cuts_summary(self._preview_room)
-        self._fit_preview_viewport(cfg)
-        self._redraw_room_preview()
-        self._update_mockup()
+                self.lbl_preview_hint.Text = "Wheel: Zoom \u00b7 Mid-drag: Pan \u00b7 Shift+Drag: New Section \u00b7 Backspace: Flip \u00b7 Del: Delete"
+        except Exception as ex:
+            self._log_sheetgen_error(ex)
 
     def _handle_esc_key(self, sender, args):
         """Handle Esc (exit draw mode or close), Backspace (flip section),
@@ -799,7 +862,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
             if isinstance(focused, TextBox):
                 return
             cfg = self._preview_configs.get(self._preview_room.RoomId)
-            if cfg is None or cfg.active_section_id is None:
+            if cfg is None or cfg.active_section_id is None or not self._is_checked('chk_sections'):
                 return
 
             if key == Key.Back:
@@ -848,24 +911,6 @@ class CreateRoomPlanWindow(T3WPFWindow):
         Canvas.SetLeft(el, cx - radius)
         Canvas.SetTop(el, cy - radius)
         canvas.Children.Add(el)
-
-    def _add_dim_badge(self, canvas, text, cx, cy, fg_brush):
-        bd = Border()
-        bd.Background = self._brush(0xFF, 0xFF, 0xFF, 230)
-        bd.BorderBrush = self._brush(0xD4, 0xD4, 0xD8)
-        bd.BorderThickness = Thickness(0.8)
-        bd.CornerRadius = CornerRadius(3)
-        bd.Padding = Thickness(3, 0, 3, 0)
-        bd.IsHitTestVisible = False
-        tb = TextBlock()
-        tb.Text = text
-        tb.FontSize = 9.5
-        tb.FontWeight = FontWeights.SemiBold
-        tb.Foreground = fg_brush
-        bd.Child = tb
-        Canvas.SetLeft(bd, cx)
-        Canvas.SetTop(bd, cy)
-        canvas.Children.Add(bd)
 
     def _redraw_room_preview(self):
         """Render architectural plan context, Crop box, Elevation marker & cuts,
@@ -993,47 +1038,47 @@ class CreateRoomPlanWindow(T3WPFWindow):
             p2 = vp.world_to_canvas(cx + hx * w * 0.5, cy + hy * w * 0.5)
             self._add_line(canvas, p1, p2, win_brush, 3.0)
 
-        # Layer 2: Crop View rectangle (orange-gray) + 4 edge handles
-        x0, y0, x1, y1 = cfg.crop_rect
-        c_bl = vp.world_to_canvas(x0, y0)
-        c_tr = vp.world_to_canvas(x1, y1)
-        crop_w = max(c_tr[0] - c_bl[0], 1.0)
-        crop_h = max(c_bl[1] - c_tr[1], 1.0)
-        crop_stroke = self._brush(0xC2, 0x41, 0x0C, 200)
-        crop_rect_el = Rectangle()
-        crop_rect_el.Width = crop_w
-        crop_rect_el.Height = crop_h
-        crop_rect_el.Stroke = crop_stroke
-        crop_rect_el.StrokeThickness = 1.5
-        dashes = DoubleCollection()
-        dashes.Add(5.0)
-        dashes.Add(3.0)
-        crop_rect_el.StrokeDashArray = dashes
-        crop_rect_el.IsHitTestVisible = False
-        Canvas.SetLeft(crop_rect_el, c_bl[0])
-        Canvas.SetTop(crop_rect_el, c_tr[1])
-        canvas.Children.Add(crop_rect_el)
-
+        show_crop = self._should_show_crop_box()
+        show_elev = self._is_checked('chk_elevations')
+        show_sec = self._is_checked('chk_sections')
         white_brush = self._brush(0xFF, 0xFF, 0xFF)
-        mid_x_px = (c_bl[0] + c_tr[0]) * 0.5
-        mid_y_px = (c_tr[1] + c_bl[1]) * 0.5
-        for hx, hy in (
-            (c_bl[0], mid_y_px),
-            (c_tr[0], mid_y_px),
-            (mid_x_px, c_tr[1]),
-            (mid_x_px, c_bl[1]),
-        ):
-            self._add_handle_dot(canvas, hx, hy, white_brush, crop_stroke, 4.0)
 
-        cw_mm = int(round((x1 - x0) * MM_PER_FT))
-        ch_mm = int(round((y1 - y0) * MM_PER_FT))
-        self._add_dim_badge(canvas, "Crop {}x{} mm".format(cw_mm, ch_mm),
-                            c_bl[0] + 4, c_tr[1] - 18, crop_stroke)
+        # Layer 2: Crop View rectangle (orange dashed) + 4 round edge handles
+        if show_crop:
+            x0, y0, x1, y1 = cfg.crop_rect
+            c_bl = vp.world_to_canvas(x0, y0)
+            c_tr = vp.world_to_canvas(x1, y1)
+            crop_w = max(c_tr[0] - c_bl[0], 1.0)
+            crop_h = max(c_bl[1] - c_tr[1], 1.0)
+            crop_stroke = self._brush(0xC2, 0x41, 0x0C, 200)
+            crop_rect_el = Rectangle()
+            crop_rect_el.Width = crop_w
+            crop_rect_el.Height = crop_h
+            crop_rect_el.Stroke = crop_stroke
+            crop_rect_el.StrokeThickness = 1.5
+            dashes = DoubleCollection()
+            dashes.Add(5.0)
+            dashes.Add(3.0)
+            crop_rect_el.StrokeDashArray = dashes
+            crop_rect_el.IsHitTestVisible = False
+            Canvas.SetLeft(crop_rect_el, c_bl[0])
+            Canvas.SetTop(crop_rect_el, c_tr[1])
+            canvas.Children.Add(crop_rect_el)
+
+            mid_x_px = (c_bl[0] + c_tr[0]) * 0.5
+            mid_y_px = (c_tr[1] + c_bl[1]) * 0.5
+            for hx, hy in (
+                (c_bl[0], mid_y_px),
+                (c_tr[0], mid_y_px),
+                (mid_x_px, c_tr[1]),
+                (mid_x_px, c_bl[1]),
+            ):
+                self._add_handle_dot(canvas, hx, hy, white_brush, crop_stroke, 4.0)
 
         # Layer 3: Interior Elevations (#0078D4 blue)
         blue_main = self._brush(0x00, 0x78, 0xD4)
         blue_faint = self._brush(0x00, 0x78, 0xD4, 85)
-        if cfg.elevations_enabled:
+        if show_elev and cfg.elevations_enabled:
             for dcfg in cfg.enabled_elevation_dirs():
                 is_active = (dcfg.direction == cfg.active_elevation)
                 eg = compute_elevation_2d_geometry(cfg.marker_center, dcfg)
@@ -1052,13 +1097,6 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     self._add_handle_dot(canvas, cp1[0], cp1[1], white_brush, blue_main, 5.0)
                     self._add_handle_dot(canvas, cp2[0], cp2[1], white_brush, blue_main, 5.0)
                     self._add_handle_dot(canvas, fmid[0], fmid[1], blue_main, white_brush, 4.5)
-                    w_mm = int(round(eg['width_ft'] * MM_PER_FT))
-                    f_mm = int(round(eg['far_clip_ft'] * MM_PER_FT))
-                    self._add_dim_badge(
-                        canvas,
-                        "{}: W {} / D {} mm".format(dcfg.direction, w_mm, f_mm),
-                        fmid[0] + 6, fmid[1] - 10, blue_main,
-                    )
 
             # Fixed center marker circle + 4 directional arrows + 4 checkboxes
             mcx, mcy = vp.world_to_canvas(*cfg.marker_center)
@@ -1108,50 +1146,44 @@ class CreateRoomPlanWindow(T3WPFWindow):
         # Layer 4: Sections (#16A34A green)
         green_main = self._brush(0x16, 0xA3, 0x4A)
         green_faint = self._brush(0x16, 0xA3, 0x4A, 110)
-        for sec in cfg.sections:
-            try:
-                sg_geom = section_2d_geometry(sec)
-            except ValueError:
-                continue
-            is_active = (sec.id == cfg.active_section_id)
-            p1c = vp.world_to_canvas(*sg_geom['p1'])
-            p2c = vp.world_to_canvas(*sg_geom['p2'])
-            mid_c = vp.world_to_canvas(*sg_geom['mid'])
-            look_x, look_y = sg_geom['look']
-            tip_c = vp.world_to_canvas(
-                sg_geom['mid'][0] + look_x * (18.0 / vp.scale),
-                sg_geom['mid'][1] + look_y * (18.0 / vp.scale),
-            )
-            self._add_line(canvas, p1c, p2c, green_main if is_active else green_faint,
-                           2.4 if is_active else 1.6)
-            # Viewing direction indicator arrow from section midpoint
-            self._add_line(canvas, mid_c, tip_c, green_main, 1.6)
-            self._add_handle_dot(canvas, tip_c[0], tip_c[1], green_main, white_brush, 3.2)
-
-            if is_active:
-                fp1 = vp.world_to_canvas(*sg_geom['far_p1'])
-                fp2 = vp.world_to_canvas(*sg_geom['far_p2'])
-                fmid = vp.world_to_canvas(*sg_geom['far_mid'])
-                self._add_line(canvas, fp1, fp2, green_main, 1.2, dashed=True)
-                self._add_line(canvas, p1c, fp1, green_faint, 1.0, dashed=True)
-                self._add_line(canvas, p2c, fp2, green_faint, 1.0, dashed=True)
-                self._add_handle_dot(canvas, p1c[0], p1c[1], white_brush, green_main, 5.0)
-                self._add_handle_dot(canvas, p2c[0], p2c[1], white_brush, green_main, 5.0)
-                self._add_handle_dot(canvas, fmid[0], fmid[1], green_main, white_brush, 4.5)
-                s_w_mm = int(round(sg_geom['length'] * MM_PER_FT))
-                s_f_mm = int(round(sg_geom['far_clip_ft'] * MM_PER_FT))
-                self._add_dim_badge(
-                    canvas,
-                    "S{}: W {} / D {} mm".format(sec.id, s_w_mm, s_f_mm),
-                    fmid[0] + 6, fmid[1] - 10, green_main,
+        if show_sec:
+            for sec in cfg.sections:
+                try:
+                    sg_geom = section_2d_geometry(sec)
+                except ValueError:
+                    continue
+                is_active = (sec.id == cfg.active_section_id)
+                p1c = vp.world_to_canvas(*sg_geom['p1'])
+                p2c = vp.world_to_canvas(*sg_geom['p2'])
+                mid_c = vp.world_to_canvas(*sg_geom['mid'])
+                look_x, look_y = sg_geom['look']
+                tip_c = vp.world_to_canvas(
+                    sg_geom['mid'][0] + look_x * (18.0 / vp.scale),
+                    sg_geom['mid'][1] + look_y * (18.0 / vp.scale),
                 )
+                self._add_line(canvas, p1c, p2c, green_main if is_active else green_faint,
+                               2.4 if is_active else 1.6)
+                # Viewing direction indicator arrow from section midpoint
+                self._add_line(canvas, mid_c, tip_c, green_main, 1.6)
+                self._add_handle_dot(canvas, tip_c[0], tip_c[1], green_main, white_brush, 3.2)
 
-        # Live ghost section while dragging in +Section mode
-        if self._temp_section_pts is not None:
-            gp1, gp2 = self._temp_section_pts
-            c1 = vp.world_to_canvas(*gp1)
-            c2 = vp.world_to_canvas(*gp2)
-            self._add_line(canvas, c1, c2, green_main, 2.0, dashed=True)
+                if is_active:
+                    fp1 = vp.world_to_canvas(*sg_geom['far_p1'])
+                    fp2 = vp.world_to_canvas(*sg_geom['far_p2'])
+                    fmid = vp.world_to_canvas(*sg_geom['far_mid'])
+                    self._add_line(canvas, fp1, fp2, green_main, 1.2, dashed=True)
+                    self._add_line(canvas, p1c, fp1, green_faint, 1.0, dashed=True)
+                    self._add_line(canvas, p2c, fp2, green_faint, 1.0, dashed=True)
+                    self._add_handle_dot(canvas, p1c[0], p1c[1], white_brush, green_main, 5.0)
+                    self._add_handle_dot(canvas, p2c[0], p2c[1], white_brush, green_main, 5.0)
+                    self._add_handle_dot(canvas, fmid[0], fmid[1], green_main, white_brush, 4.5)
+
+            # Live ghost section while dragging with Shift+Drag
+            if self._temp_section_pts is not None:
+                gp1, gp2 = self._temp_section_pts
+                c1 = vp.world_to_canvas(*gp1)
+                c2 = vp.world_to_canvas(*gp2)
+                self._add_line(canvas, c1, c2, green_main, 2.0, dashed=True)
 
     # ── Canvas mouse handlers ─────────────────────────
     def preview_size_changed(self, sender, e):
@@ -1210,7 +1242,13 @@ class CreateRoomPlanWindow(T3WPFWindow):
         cfg, _geom = self._ensure_preview_config(self._preview_room)
         wpt = self._preview_viewport.canvas_to_world(mx, my)
 
-        if self._section_draw_mode:
+        show_crop = self._should_show_crop_box()
+        show_elev = self._is_checked('chk_elevations')
+        show_sec = self._is_checked('chk_sections')
+        shift_held = bool(Keyboard.Modifiers & ModifierKeys.Shift)
+
+        if show_sec and (self._section_draw_mode or shift_held):
+            self._section_draw_mode = True
             self._temp_section_pts = (wpt, wpt)
             self._drag_state = {'kind': 'draw_section', 'p1': wpt}
             try:
@@ -1220,7 +1258,12 @@ class CreateRoomPlanWindow(T3WPFWindow):
             e.Handled = True
             return
 
-        hit = hit_test_preview(cfg, self._preview_viewport, mx, my)
+        hit = hit_test_preview(
+            cfg, self._preview_viewport, mx, my,
+            show_crop=show_crop,
+            show_elevations=show_elev,
+            show_sections=show_sec,
+        )
         if hit is None:
             return
         kind = hit['kind']
@@ -1278,8 +1321,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         kind = self._drag_state['kind']
 
         if kind == 'draw_section':
-            shift = bool(Keyboard.Modifiers & ModifierKeys.Shift)
-            snapped = snap_orthogonal(self._drag_state['p1'], wpt, angle_tol_deg=5.0, free=shift)
+            snapped = snap_orthogonal(self._drag_state['p1'], wpt, angle_tol_deg=3.0, free=False)
             self._temp_section_pts = (self._drag_state['p1'], snapped)
             self._redraw_room_preview()
         elif kind == 'crop_edge':
@@ -1775,6 +1817,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         do_floor = bool(self.chk_floor_plan.IsChecked)
         do_ceiling = bool(self.chk_ceiling_plan.IsChecked)
         do_elevations = bool(self.chk_elevations.IsChecked)
+        do_sections = self._is_checked('chk_sections')
 
         plan_template = str(self.cmb_plan_template.SelectedItem) if self.cmb_plan_template.SelectedItem else "<None>"
         rcp_template = str(self.cmb_rcp_template.SelectedItem) if self.cmb_rcp_template.SelectedItem else "<None>"
@@ -1836,16 +1879,26 @@ class CreateRoomPlanWindow(T3WPFWindow):
                         'w_ft': wp, 'h_ft': h_elev_paper, 'scale': elev_scale,
                         'bg_color': color_elev_bg, 'border_color': color_elev_border,
                     })
-        if preview_cfg is not None:
-            for idx, sec in enumerate(preview_cfg.sections, 1):
-                try:
-                    sw = math.hypot(sec.p2[0] - sec.p1[0], sec.p2[1] - sec.p1[1])
-                except Exception:
-                    sw = w_room
+        if do_sections:
+            if preview_cfg is not None and preview_cfg.sections:
+                for idx, sec in enumerate(preview_cfg.sections, 1):
+                    try:
+                        sw = math.hypot(sec.p2[0] - sec.p1[0], sec.p2[1] - sec.p1[1])
+                    except Exception:
+                        sw = w_room
+                    items.append({
+                        'key': 'sec_{}'.format(idx), 'kind': 'detail',
+                        'title': 'Section {}'.format(idx),
+                        'w_ft': sw / sec_scale, 'h_ft': detail_h_ft / sec_scale, 'scale': sec_scale,
+                        'bg_color': color_sec_bg, 'border_color': color_sec_border,
+                    })
+            elif preview_cfg is None:
                 items.append({
-                    'key': 'sec_{}'.format(idx), 'kind': 'detail',
-                    'title': 'Section {}'.format(idx),
-                    'w_ft': sw / sec_scale, 'h_ft': detail_h_ft / sec_scale, 'scale': sec_scale,
+                    'key': 'sec_1', 'kind': 'detail',
+                    'title': 'Section 1',
+                    'w_ft': (w_room + offset) / sec_scale,
+                    'h_ft': detail_h_ft / sec_scale,
+                    'scale': sec_scale,
                     'bg_color': color_sec_bg, 'border_color': color_sec_border,
                 })
 
@@ -2252,13 +2305,10 @@ class CreateRoomPlanWindow(T3WPFWindow):
         do_floor      = bool(self.chk_floor_plan.IsChecked)
         do_ceiling    = bool(self.chk_ceiling_plan.IsChecked)
         do_elevations = bool(self.chk_elevations.IsChecked)
+        do_sections   = bool(self.chk_sections.IsChecked)
         do_layout     = bool(self.chk_layout_on_sheet.IsChecked)
 
-        has_any_sections = any(
-            bool(self._preview_configs.get(r.RoomId) and self._preview_configs[r.RoomId].sections)
-            for r in selected_rooms
-        )
-        if not do_floor and not do_ceiling and not do_elevations and not has_any_sections:
+        if not do_floor and not do_ceiling and not do_elevations and not do_sections:
             TaskDialog.Show("Create Room Plan", "Please select at least one view type.")
             return None
 
@@ -2267,7 +2317,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 (do_floor, self._floor_plan_type_id, "Floor Plan"),
                 (do_ceiling, self._ceiling_plan_type_id, "Ceiling Plan"),
                 (do_elevations, self._elevation_type_id, "Elevation"),
-                (has_any_sections, self._section_type_id, "Section")):
+                (do_sections, self._section_type_id, "Section")):
             if enabled and type_id is None:
                 missing.append(label)
         tb_name = self.cmb_titleblock.SelectedItem
@@ -2304,7 +2354,8 @@ class CreateRoomPlanWindow(T3WPFWindow):
         overflow_mode = self._get_overflow_mode()
         sheet_size_ft = self._get_preview_sheet_size() if do_layout else None
         gen = self._gen = self._generator({
-            'floor': do_floor, 'ceiling': do_ceiling, 'elevations': do_elevations,
+            'floor': do_floor, 'ceiling': do_ceiling,
+            'elevations': do_elevations, 'sections': do_sections,
             'floor_type_id': self._floor_plan_type_id,
             'ceiling_type_id': self._ceiling_plan_type_id,
             'elevation_type_id': self._elevation_type_id,

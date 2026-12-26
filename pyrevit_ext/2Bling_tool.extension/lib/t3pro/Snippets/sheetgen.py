@@ -538,7 +538,7 @@ def titleblock_map(doc):
 
 
 DEFAULTS = {
-    'floor': True, 'ceiling': False, 'elevations': False,
+    'floor': True, 'ceiling': False, 'elevations': False, 'sections': False,
     'floor_type_id': None, 'ceiling_type_id': None, 'elevation_type_id': None,
     'section_type_id': None,
     'floor_template_id': None, 'ceiling_template_id': None,
@@ -815,11 +815,21 @@ class RoomSheetGen(object):
                 result['elevations'] = []
                 self._fail("Elevation error for room {}: {}".format(room_item.Number, ex))
 
-        if preview_cfg is not None and getattr(preview_cfg, 'sections', None) and o.get('section_type_id'):
-            try:
-                self._create_sections(room_item, room, room_bbox, offset, preview_cfg, result)
-            except Exception as ex:
-                self._fail("Section error for room {}: {}".format(room_item.Number, ex))
+        if o.get('sections', False) and o.get('section_type_id'):
+            sec_cfg = preview_cfg
+            if sec_cfg is None:
+                sec_cfg = RoomPreviewConfig(
+                    eid_value(getattr(room, 'Id', None)),
+                    (room_bbox.Min.X, room_bbox.Min.Y, room_bbox.Max.X, room_bbox.Max.Y),
+                    offset_ft=offset,
+                    room_z=(room_bbox.Min.Z, room_bbox.Max.Z),
+                )
+                sec_cfg.ensure_default_section()
+            if getattr(sec_cfg, 'sections', None):
+                try:
+                    self._create_sections(room_item, room, room_bbox, offset, sec_cfg, result)
+                except Exception as ex:
+                    self._fail("Section error for room {}: {}".format(room_item.Number, ex))
         return result
 
     def _apply_elevation_crop(self, ev, z_min, z_max, world_left_pt=None, world_right_pt=None):

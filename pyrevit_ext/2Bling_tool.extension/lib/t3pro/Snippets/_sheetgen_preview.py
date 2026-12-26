@@ -126,14 +126,15 @@ def compute_elevation_revit_params(center, dir_cfg, room_min_z, room_max_z, offs
 
 
 class SectionConfig(object):
-    """One user-drawn section line on the room plan."""
+    """One user-drawn or default section line on the room plan."""
 
-    def __init__(self, sec_id, p1, p2, far_clip_ft, flipped=False):
+    def __init__(self, sec_id, p1, p2, far_clip_ft, flipped=False, custom=True):
         self.id = int(sec_id)
         self.p1 = (float(p1[0]), float(p1[1]))
         self.p2 = (float(p2[0]), float(p2[1]))
         self.far_clip_ft = max(float(far_clip_ft), MIN_EXTENT_FT)
         self.flipped = bool(flipped)
+        self.custom = bool(custom)
 
 
 def flip_section(sec):
@@ -312,7 +313,7 @@ class RoomPreviewConfig(object):
         self.active_section_id = None
 
     def sync_default_offset(self, offset_ft):
-        """Update non-customized crop and elevation extents when Offset changes."""
+        """Update non-customized crop, elevation, and default section extents when Offset changes."""
         self.offset_ft = max(float(offset_ft), 0.0)
         if not self.custom_crop:
             self.crop_rect = self._default_crop_rect(self.offset_ft)
@@ -323,6 +324,15 @@ class RoomPreviewConfig(object):
                 cfg.left_extent_ft = left
                 cfg.right_extent_ft = right
                 cfg.far_clip_ft = far
+        rx0, ry0, rx1, ry1 = self.room_bbox
+        cy = (ry0 + ry1) * 0.5
+        half_ext = self.offset_ft * 0.5
+        default_far = max((ry1 - ry0) * 0.5 + self.offset_ft, MIN_EXTENT_FT)
+        for sec in self.sections:
+            if not getattr(sec, 'custom', True):
+                sec.p1 = (rx0 - half_ext, cy)
+                sec.p2 = (rx1 + half_ext, cy)
+                sec.far_clip_ft = default_far
 
     # ── Interior Elevations ────────────────────────────────────────────────
     def toggle_elevation_marker(self):
@@ -373,13 +383,30 @@ class RoomPreviewConfig(object):
         rx0, ry0, rx1, ry1 = self.room_bbox
         return max(max(rx1 - rx0, ry1 - ry0) + self.offset_ft, MIN_EXTENT_FT)
 
-    def add_section(self, p1, p2, far_clip_ft=None):
+    def ensure_default_section(self):
+        """Ensure at least one horizontal section crosses the room center.
+
+        Width = room width + offset_ft (centered on room X),
+        Far clip = half room depth + offset_ft.
+        """
+        if self.sections:
+            return self.get_section(self.active_section_id) or self.sections[0]
+        rx0, ry0, rx1, ry1 = self.room_bbox
+        off = max(float(self.offset_ft), 0.0)
+        cy = (ry0 + ry1) * 0.5
+        half_ext = off * 0.5
+        p1 = (rx0 - half_ext, cy)
+        p2 = (rx1 + half_ext, cy)
+        far = max((ry1 - ry0) * 0.5 + off, MIN_EXTENT_FT)
+        return self.add_section(p1, p2, far_clip_ft=far, custom=False)
+
+    def add_section(self, p1, p2, far_clip_ft=None, custom=True):
         dx = float(p2[0]) - float(p1[0])
         dy = float(p2[1]) - float(p1[1])
         if math.hypot(dx, dy) < MIN_EXTENT_FT:
             return None
         far = self.default_section_far_clip() if far_clip_ft is None else far_clip_ft
-        sec = SectionConfig(self._next_section_id, p1, p2, far, flipped=False)
+        sec = SectionConfig(self._next_section_id, p1, p2, far, flipped=False, custom=custom)
         self._next_section_id += 1
         self.sections.append(sec)
         self.active_section_id = sec.id
@@ -424,14 +451,15 @@ class RoomPreviewConfig(object):
             dx, dy = float(delta[0]), float(delta[1])
             sec.p1 = (sec.p1[0] + dx, sec.p1[1] + dy)
             sec.p2 = (sec.p2[0] + dx, sec.p2[1] + dy)
+        sec.custom = True
         return sec
 
     # ── Summary ────────────────────────────────────────────────────────────
-    def cuts_summary(self):
-        """Compact label for the DataGrid CUTS column (e.g. '4E', '2E + 1S')."""
+    def cuts_summary(self, show_elevations=True, show_sections=True):
+        """Compact label for the DataGrid CUTS column (e.g. '4E', '2E + 1S', '—')."""
         parts = []
-        n_elev = len(self.enabled_elevation_dirs())
-        n_sec = len(self.sections)
+        n_elev = len(self.enabled_elevation_dirs()) if show_elevations else 0
+        n_sec = len(self.sections) if show_sections else 0
         if n_elev:
             parts.append("{}E".format(n_elev))
         if n_sec:
@@ -531,7 +559,8 @@ def elevation_marker_ui_positions(center_cx, center_cy, arrow_dist=18.0, check_d
     return out
 
 
-def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0):
+def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0,
+                     show_crop=True, show_elevations=True, show_sections=True):
     """Return the highest-priority interactive target under (mouse_cx, mouse_cy), or None.
 
     Result dicts contain 'kind' plus target metadata:
@@ -547,19 +576,20 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0):
     tol = float(tol_px)
 
     # 1. Active section handles
-    active_sec = cfg.get_section(cfg.active_section_id)
-    if active_sec is not None:
-        try:
-            geom = section_2d_geometry(active_sec)
-            for hname, pt in (('p1', geom['p1']), ('p2', geom['p2']), ('far_clip', geom['far_mid'])):
-                hx, hy = viewport.world_to_canvas(pt[0], pt[1])
-                if math.hypot(mx - hx, my - hy) <= tol:
-                    return {'kind': 'section_handle', 'sec_id': active_sec.id, 'handle': hname}
-        except ValueError:
-            pass
+    if show_sections:
+        active_sec = cfg.get_section(cfg.active_section_id)
+        if active_sec is not None:
+            try:
+                geom = section_2d_geometry(active_sec)
+                for hname, pt in (('p1', geom['p1']), ('p2', geom['p2']), ('far_clip', geom['far_mid'])):
+                    hx, hy = viewport.world_to_canvas(pt[0], pt[1])
+                    if math.hypot(mx - hx, my - hy) <= tol:
+                        return {'kind': 'section_handle', 'sec_id': active_sec.id, 'handle': hname}
+            except ValueError:
+                pass
 
     # 2. Active elevation handles
-    if cfg.elevations_enabled and cfg.active_elevation in cfg.elevations:
+    if show_elevations and cfg.elevations_enabled and cfg.active_elevation in cfg.elevations:
         acfg = cfg.elevations[cfg.active_elevation]
         if acfg.enabled:
             geom = compute_elevation_2d_geometry(cfg.marker_center, acfg)
@@ -571,7 +601,7 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0):
                     return {'kind': 'elev_handle', 'dir': acfg.direction, 'handle': hname}
 
     # 3 & 4. Elevation marker checkboxes and arrows
-    if cfg.elevations_enabled:
+    if show_elevations and cfg.elevations_enabled:
         mcx, mcy = viewport.world_to_canvas(cfg.marker_center[0], cfg.marker_center[1])
         ui_pos = elevation_marker_ui_positions(mcx, mcy)
         for d in ELEV_DIRS:
@@ -591,42 +621,46 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0):
     bottom_px, top_px = c_bl[1], c_tr[1]
     mid_x_px = (left_px + right_px) * 0.5
     mid_y_px = (top_px + bottom_px) * 0.5
-    for edge, hx, hy in (
-        ('min_x', left_px, mid_y_px),
-        ('max_x', right_px, mid_y_px),
-        ('max_y', mid_x_px, top_px),
-        ('min_y', mid_x_px, bottom_px),
-    ):
-        if math.hypot(mx - hx, my - hy) <= tol:
-            return {'kind': 'crop_edge', 'edge': edge}
+    if show_crop:
+        for edge, hx, hy in (
+            ('min_x', left_px, mid_y_px),
+            ('max_x', right_px, mid_y_px),
+            ('max_y', mid_x_px, top_px),
+            ('min_y', mid_x_px, bottom_px),
+        ):
+            if math.hypot(mx - hx, my - hy) <= tol:
+                return {'kind': 'crop_edge', 'edge': edge}
 
     # 6. Section body lines (prefer over crop edges if inside room)
-    for sec in reversed(cfg.sections):
-        try:
-            geom = section_2d_geometry(sec)
-        except ValueError:
-            continue
-        p1c = viewport.world_to_canvas(geom['p1'][0], geom['p1'][1])
-        p2c = viewport.world_to_canvas(geom['p2'][0], geom['p2'][1])
-        if point_to_segment_dist(mx, my, p1c[0], p1c[1], p2c[0], p2c[1]) <= max(tol * 0.8, 7.0):
-            return {'kind': 'section_body', 'sec_id': sec.id}
+    if show_sections:
+        for sec in reversed(cfg.sections):
+            try:
+                geom = section_2d_geometry(sec)
+            except ValueError:
+                continue
+            p1c = viewport.world_to_canvas(geom['p1'][0], geom['p1'][1])
+            p2c = viewport.world_to_canvas(geom['p2'][0], geom['p2'][1])
+            if point_to_segment_dist(mx, my, p1c[0], p1c[1], p2c[0], p2c[1]) <= max(tol * 0.8, 7.0):
+                return {'kind': 'section_body', 'sec_id': sec.id}
 
     # 7. Enabled elevation cut lines
-    for dcfg in cfg.enabled_elevation_dirs():
-        geom = compute_elevation_2d_geometry(cfg.marker_center, dcfg)
-        p1c = viewport.world_to_canvas(geom['cut_p1'][0], geom['cut_p1'][1])
-        p2c = viewport.world_to_canvas(geom['cut_p2'][0], geom['cut_p2'][1])
-        if point_to_segment_dist(mx, my, p1c[0], p1c[1], p2c[0], p2c[1]) <= max(tol * 0.7, 6.0):
-            return {'kind': 'elev_line', 'dir': dcfg.direction}
+    if show_elevations:
+        for dcfg in cfg.enabled_elevation_dirs():
+            geom = compute_elevation_2d_geometry(cfg.marker_center, dcfg)
+            p1c = viewport.world_to_canvas(geom['cut_p1'][0], geom['cut_p1'][1])
+            p2c = viewport.world_to_canvas(geom['cut_p2'][0], geom['cut_p2'][1])
+            if point_to_segment_dist(mx, my, p1c[0], p1c[1], p2c[0], p2c[1]) <= max(tol * 0.7, 6.0):
+                return {'kind': 'elev_line', 'dir': dcfg.direction}
 
     # 8. Crop rectangle edge lines
-    for edge, a, b in (
-        ('min_x', (left_px, top_px), (left_px, bottom_px)),
-        ('max_x', (right_px, top_px), (right_px, bottom_px)),
-        ('max_y', (left_px, top_px), (right_px, top_px)),
-        ('min_y', (left_px, bottom_px), (right_px, bottom_px)),
-    ):
-        if point_to_segment_dist(mx, my, a[0], a[1], b[0], b[1]) <= max(tol * 0.6, 5.0):
-            return {'kind': 'crop_edge', 'edge': edge}
+    if show_crop:
+        for edge, a, b in (
+            ('min_x', (left_px, top_px), (left_px, bottom_px)),
+            ('max_x', (right_px, top_px), (right_px, bottom_px)),
+            ('max_y', (left_px, top_px), (right_px, top_px)),
+            ('min_y', (left_px, bottom_px), (right_px, bottom_px)),
+        ):
+            if point_to_segment_dist(mx, my, a[0], a[1], b[0], b[1]) <= max(tol * 0.6, 5.0):
+                return {'kind': 'crop_edge', 'edge': edge}
 
     return None
