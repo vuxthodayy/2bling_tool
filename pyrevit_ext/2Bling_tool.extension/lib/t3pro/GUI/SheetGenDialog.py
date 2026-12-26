@@ -235,6 +235,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         self._preview_open = False
         self._section_draw_mode = False
         self._drag_state = None
+        self._hover_target = None
         self._pan_state = None
         self._temp_section_pts = None
         self._manual_layouts = ManualLayoutStore()
@@ -825,6 +826,7 @@ class CreateRoomPlanWindow(T3WPFWindow):
         """Collapse the interactive room preview back to 100% DataGrid."""
         self._set_section_draw_mode(False)
         self._drag_state = None
+        self._hover_target = None
         self._pan_state = None
         self._preview_open = False
         panel = getattr(self, 'room_preview_panel', None) or self.FindName('room_preview_panel')
@@ -920,13 +922,13 @@ class CreateRoomPlanWindow(T3WPFWindow):
         canvas.Children.Add(ln)
         return ln
 
-    def _add_handle_dot(self, canvas, cx, cy, fill_brush, stroke_brush, radius=4.5):
+    def _add_handle_dot(self, canvas, cx, cy, fill_brush, stroke_brush, radius=4.5, stroke_thickness=1.5):
         el = Ellipse()
         el.Width = radius * 2.0
         el.Height = radius * 2.0
         el.Fill = fill_brush
         el.Stroke = stroke_brush
-        el.StrokeThickness = 1.5
+        el.StrokeThickness = float(stroke_thickness)
         el.IsHitTestVisible = False
         Canvas.SetLeft(el, cx - radius)
         Canvas.SetTop(el, cy - radius)
@@ -1095,9 +1097,13 @@ class CreateRoomPlanWindow(T3WPFWindow):
             ):
                 self._add_handle_dot(canvas, hx, hy, white_brush, crop_stroke, 4.0)
 
-        # Layer 3: Interior Elevations (#0078D4 blue)
+        # Layer 3: Interior Elevations (#0078D4 blue, #0C104A active navy)
         blue_main = self._brush(0x00, 0x78, 0xD4)
         blue_faint = self._brush(0x00, 0x78, 0xD4, 85)
+        blue_soft_fill = self._brush(0xBF, 0xDB, 0xFE)
+        navy_active = self._brush(0x0C, 0x10, 0x4A)
+        gray_disabled_stroke = self._brush(0xCB, 0xD5, 0xE1)
+        gray_disabled_fill = self._brush(0xFF, 0xFF, 0xFF, 160)
         if show_elev and cfg.elevations_enabled:
             for dcfg in cfg.enabled_elevation_dirs():
                 is_active = (dcfg.direction == cfg.active_elevation)
@@ -1118,9 +1124,18 @@ class CreateRoomPlanWindow(T3WPFWindow):
                     self._add_handle_dot(canvas, cp2[0], cp2[1], white_brush, blue_main, 5.0)
                     self._add_handle_dot(canvas, fmid[0], fmid[1], blue_main, white_brush, 4.5)
 
-            # Fixed center marker circle + 4 directional arrows + 4 checkboxes
+            # Draggable center marker circle + 4 directional arrows + 4 checkboxes
             mcx, mcy = vp.world_to_canvas(*cfg.marker_center)
-            self._add_handle_dot(canvas, mcx, mcy, white_brush, blue_main, 10.0)
+            center_active = (
+                (self._drag_state is not None and self._drag_state.get('kind') == 'elev_center')
+                or self._hover_target == 'elev_center'
+            )
+            self._add_handle_dot(
+                canvas, mcx, mcy, white_brush,
+                navy_active if center_active else blue_main,
+                10.0,
+                stroke_thickness=2.0 if center_active else 1.5,
+            )
             ui_pos = elevation_marker_ui_positions(mcx, mcy)
             arrow_dirs = {'N': (0, -1), 'E': (1, 0), 'S': (0, 1), 'W': (-1, 0)}
             for d in ELEV_DIRS:
@@ -1136,13 +1151,17 @@ class CreateRoomPlanWindow(T3WPFWindow):
                 tpts.Add(Point(ax - ux * 4.0 - px * 5.0, ay - uy * 4.0 - py * 5.0))
                 tri.Points = tpts
                 if dcfg.enabled and d == cfg.active_elevation:
-                    tri.Fill = blue_main
+                    tri.Fill = navy_active
+                    tri.Stroke = navy_active
+                    tri.StrokeThickness = 2.0
                 elif dcfg.enabled:
-                    tri.Fill = self._brush(0x00, 0x78, 0xD4, 150)
+                    tri.Fill = blue_soft_fill
+                    tri.Stroke = blue_main
+                    tri.StrokeThickness = 1.2
                 else:
-                    tri.Fill = white_brush
-                tri.Stroke = blue_main
-                tri.StrokeThickness = 1.2
+                    tri.Fill = gray_disabled_fill
+                    tri.Stroke = gray_disabled_stroke
+                    tri.StrokeThickness = 1.2
                 tri.IsHitTestVisible = False
                 canvas.Children.Add(tri)
 
@@ -1294,7 +1313,32 @@ class CreateRoomPlanWindow(T3WPFWindow):
             self._update_mockup()
             e.Handled = True
             return
-        if kind == 'elev_arrow' or kind == 'elev_line':
+        if kind == 'elev_center':
+            self._drag_state = {'kind': 'elev_center', 'last_wpt': wpt}
+            try:
+                self.room_preview_canvas.CaptureMouse()
+                self.room_preview_canvas.Cursor = Cursors.SizeAll
+            except Exception:
+                pass
+            self._redraw_room_preview()
+            e.Handled = True
+            return
+        if kind == 'elev_arrow':
+            d = hit['dir']
+            dcfg = cfg.elevations[d]
+            changed = False
+            if not dcfg.enabled:
+                dcfg.enabled = True
+                changed = True
+            cfg.elevations_enabled = True
+            cfg.active_elevation = d
+            if changed:
+                self._sync_cuts_summary(self._preview_room)
+                self._update_mockup()
+            self._redraw_room_preview()
+            e.Handled = True
+            return
+        if kind == 'elev_line':
             cfg.active_elevation = hit['dir']
             if cfg.elevations[hit['dir']].enabled:
                 cfg.elevations_enabled = True
@@ -1335,6 +1379,26 @@ class CreateRoomPlanWindow(T3WPFWindow):
             return
 
         if self._drag_state is None:
+            cfg, _geom = self._ensure_preview_config(self._preview_room)
+            hit = hit_test_preview(
+                cfg, self._preview_viewport, mx, my,
+                show_crop=self._should_show_crop_box(),
+                show_elevations=self._is_checked('chk_elevations'),
+                show_sections=self._is_checked('chk_sections'),
+            )
+            new_hover = hit['kind'] if (hit is not None and hit['kind'] == 'elev_center') else None
+            try:
+                if new_hover == 'elev_center':
+                    self.room_preview_canvas.Cursor = Cursors.SizeAll
+                elif self._section_draw_mode:
+                    self.room_preview_canvas.Cursor = Cursors.Cross
+                else:
+                    self.room_preview_canvas.Cursor = Cursors.Arrow
+            except Exception:
+                pass
+            if new_hover != self._hover_target:
+                self._hover_target = new_hover
+                self._redraw_room_preview()
             return
         cfg, _geom = self._ensure_preview_config(self._preview_room)
         wpt = self._preview_viewport.canvas_to_world(mx, my)
@@ -1343,6 +1407,9 @@ class CreateRoomPlanWindow(T3WPFWindow):
         if kind == 'draw_section':
             snapped = snap_orthogonal(self._drag_state['p1'], wpt, angle_tol_deg=3.0, free=False)
             self._temp_section_pts = (self._drag_state['p1'], snapped)
+            self._redraw_room_preview()
+        elif kind == 'elev_center':
+            cfg.move_elevation_center(wpt[0], wpt[1])
             self._redraw_room_preview()
         elif kind == 'crop_edge':
             edge = self._drag_state['edge']
@@ -1374,6 +1441,10 @@ class CreateRoomPlanWindow(T3WPFWindow):
             self.room_preview_canvas.ReleaseMouseCapture()
         except Exception:
             pass
+        if drag['kind'] == 'elev_center':
+            self._redraw_room_preview()
+            e.Handled = True
+            return
         if drag['kind'] == 'draw_section' and self._temp_section_pts is not None:
             p1, p2 = self._temp_section_pts
             self._temp_section_pts = None

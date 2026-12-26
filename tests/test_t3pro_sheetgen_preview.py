@@ -903,6 +903,190 @@ class TestSheetGenPreview(unittest.TestCase):
         self.assertIsNone(re.search(r"\.IntegerValue\b", wpf_base_src))
         self.assertTrue(compileall.compile_dir(EXT_ROOT, quiet=1, force=False))
 
+    def test_15_move_elevation_center_preserves_all_world_bounds_and_clamps(self):
+        cfg = sp.RoomPreviewConfig(15, (0.0, 0.0, 16.0, 12.0), offset_ft=2.0, room_z=(0.0, 10.0))
+        self.assertAlmostEqual(cfg.elev_center_x, 8.0)
+        self.assertAlmostEqual(cfg.elev_center_y, 6.0)
+        self.assertFalse(cfg.custom_marker_center)
+
+        # Snapshot world-space left/right cut bounds (projected onto U) and far clip (projected onto L)
+        def _snapshot_world_bounds(c):
+            snap = {}
+            for d in sp.ELEV_DIRS:
+                dcfg = c.elevations[d]
+                g = sp.compute_elevation_2d_geometry(c.marker_center, dcfg)
+                ux, uy = sp.DIR_RIGHT[d]
+                lx, ly = sp.DIR_LOOK[d]
+                left_u = g["cut_p1"][0] * ux + g["cut_p1"][1] * uy
+                right_u = g["cut_p2"][0] * ux + g["cut_p2"][1] * uy
+                far_l = g["far_mid"][0] * lx + g["far_mid"][1] * ly
+                snap[d] = (left_u, right_u, far_l)
+            return snap
+
+        before = _snapshot_world_bounds(cfg)
+        dx, dy = 2.5, -1.75
+        new_x, new_y = cfg.move_elevation_center(cfg.elev_center_x + dx, cfg.elev_center_y + dy)
+        self.assertAlmostEqual(new_x, 10.5, places=6)
+        self.assertAlmostEqual(new_y, 4.25, places=6)
+        self.assertAlmostEqual(cfg.elev_center_x, 10.5, places=6)
+        self.assertAlmostEqual(cfg.elev_center_y, 4.25, places=6)
+        self.assertTrue(cfg.custom_marker_center)
+
+        after = _snapshot_world_bounds(cfg)
+        for d in sp.ELEV_DIRS:
+            for i, label in enumerate(("left_u", "right_u", "far_l")):
+                self.assertAlmostEqual(
+                    after[d][i], before[d][i], delta=1e-6,
+                    msg="World {} changed for direction {}".format(label, d),
+                )
+
+        # sync_default_offset must NOT override custom moved center
+        saved_center = (cfg.elev_center_x, cfg.elev_center_y)
+        saved_far_n = cfg.elevations["N"].far_clip_ft
+        cfg.sync_default_offset(5.0)
+        self.assertEqual((cfg.elev_center_x, cfg.elev_center_y), saved_center)
+        self.assertAlmostEqual(cfg.elevations["N"].far_clip_ft, saved_far_n, places=6)
+
+        # Drag far beyond Far Clip boundary: safely clamped with min_margin_ft
+        min_margin = 0.5
+        cfg.move_elevation_center(500.0, -500.0, min_margin_ft=min_margin)
+        for d in sp.ELEV_DIRS:
+            dcfg = cfg.elevations[d]
+            self.assertGreaterEqual(dcfg.far_clip_ft, min_margin - 1e-6)
+            self.assertGreaterEqual(dcfg.left_extent_ft, min_margin - 1e-6)
+            self.assertGreaterEqual(dcfg.right_extent_ft, min_margin - 1e-6)
+            self.assertGreater(dcfg.left_extent_ft, 0.0)
+            self.assertGreater(dcfg.right_extent_ft, 0.0)
+
+        # World invariants still hold after clamped drag
+        after_clamp = _snapshot_world_bounds(cfg)
+        for d in sp.ELEV_DIRS:
+            for i, label in enumerate(("left_u", "right_u", "far_l")):
+                self.assertAlmostEqual(
+                    after_clamp[d][i], before[d][i], delta=1e-6,
+                    msg="World {} changed after clamp for {}".format(label, d),
+                )
+
+    def test_16_elev_center_arrow_checkbox_hit_test_and_active_color(self):
+        cfg = sp.RoomPreviewConfig(16, (0.0, 0.0, 12.0, 10.0), offset_ft=1.0)
+        vp = sp.CanvasViewport(500.0, 400.0)
+        vp.fit_to_rect(-2.0, -2.0, 14.0, 12.0, padding_px=20.0)
+        mcx, mcy = vp.world_to_canvas(cfg.elev_center_x, cfg.elev_center_y)
+        ui = sp.elevation_marker_ui_positions(mcx, mcy)
+
+        # Center circle hit-test returns elev_center
+        self.assertEqual(sp.hit_test_preview(cfg, vp, mcx, mcy), {"kind": "elev_center"})
+        self.assertEqual(sp.hit_test_preview(cfg, vp, mcx + 6.0, mcy - 5.0), {"kind": "elev_center"})
+
+        # All 4 arrows return elev_arrow and all 4 checkboxes return elev_checkbox
+        for d in sp.ELEV_DIRS:
+            ax, ay = ui[d]["arrow"]
+            bx, by = ui[d]["checkbox"]
+            self.assertEqual(sp.hit_test_preview(cfg, vp, ax, ay), {"kind": "elev_arrow", "dir": d})
+            self.assertEqual(sp.hit_test_preview(cfg, vp, bx, by), {"kind": "elev_checkbox", "dir": d})
+
+        # Dialog source wiring: Cursors.SizeAll, #0C104A active navy, arrow enables & activates dir
+        dialog_src = _read(DIALOG_PATH)
+        self.assertIn("Cursors.SizeAll", dialog_src)
+        self.assertIn("#0C104A", dialog_src)
+        self.assertIn("self._brush(0x0C, 0x10, 0x4A)", dialog_src)
+        self.assertIn("move_elevation_center(", dialog_src)
+
+        md_fn = self._extract_method(dialog_src, "preview_mouse_down")
+        self.assertIn("kind == 'elev_center'", md_fn)
+        self.assertIn("kind == 'elev_arrow'", md_fn)
+        self.assertIn("cfg.active_elevation = d", md_fn)
+        self.assertIn("dcfg.enabled = True", md_fn)
+
+        # sheetgen.py reads elev_center_x / elev_center_y when placing ElevationMarker
+        sg_src = _read(SHEETGEN_PATH)
+        create_elev_fn = self._extract_method(sg_src, "_create_elevations")
+        self.assertIn("elev_center_x", create_elev_fn)
+        self.assertIn("elev_center_y", create_elev_fn)
+
+    def test_17_sheetgen_places_elevation_marker_at_moved_center(self):
+        marker_positions = []
+        dir_specs = [
+            (_XYZ(0, -1, 0), _XYZ(1, 0, 0)),   # North
+            (_XYZ(-1, 0, 0), _XYZ(0, -1, 0)),  # East
+            (_XYZ(0, 1, 0), _XYZ(-1, 0, 0)),   # South
+            (_XYZ(1, 0, 0), _XYZ(0, 1, 0)),    # West
+        ]
+
+        class _FakeMarker(object):
+            MaximumViewCount = 4
+
+            def IsAvailableIndex(self, _idx):
+                return True
+
+            def CreateElevation(self, _doc, _host_id, idx):
+                vdir, bx = dir_specs[idx]
+                return _FakeView("E{}".format(idx), "Elevation", 101, view_dir=vdir, basis_x=bx)
+
+        def _create_marker(_doc, _type_id, pt, _scale):
+            marker_positions.append((pt.X, pt.Y, pt.Z))
+            return _FakeMarker()
+
+        fake_db = types.SimpleNamespace(
+            BoundingBoxXYZ=_BBox,
+            XYZ=_XYZ,
+            BuiltInParameter=types.SimpleNamespace(
+                VIEWER_BOUND_FAR_CLIPPING="FAR_CLIP",
+                VIEWER_BOUND_OFFSET_FAR="FAR_OFF",
+                SHEET_NUMBER="SH_NUM",
+            ),
+            ViewPlan=object,
+            ViewType=types.SimpleNamespace(
+                FloorPlan="FloorPlan",
+                CeilingPlan="CeilingPlan",
+                Elevation="Elevation",
+                Section="Section",
+                DrawingSheet="DrawingSheet",
+            ),
+            FilteredElementCollector=_FakeCollector,
+            Transaction=lambda doc, name: _FakeTx(doc, name),
+            SubTransaction=lambda doc: _FakeTx(doc, "sub"),
+            TransactionStatus=_FakeStatus,
+            ElevationMarker=types.SimpleNamespace(CreateElevationMarker=_create_marker),
+        )
+        sg._API["DB"] = fake_db
+        orig_to_elements = _FakeCollector.ToElements
+        _FakeCollector.ToElements = lambda col_self: (
+            list(col_self._doc.plans) if col_self._cls is fake_db.ViewPlan else orig_to_elements(col_self)
+        )
+        try:
+            host_plan = _FakeView("Level 1", "FloorPlan", 101)
+            doc = types.SimpleNamespace(plans=[host_plan], view_types=[], Regenerate=lambda: None)
+            cfg = sp.RoomPreviewConfig(777, (0.0, 0.0, 12.0, 10.0), offset_ft=1.0, room_z=(0.0, 9.0))
+            cfg.move_elevation_center(8.0, 6.5)
+
+            room = types.SimpleNamespace(
+                Id=777,
+                LevelId=101,
+                Location=types.SimpleNamespace(Point=_XYZ(6.0, 5.0, 0.0)),
+                get_BoundingBox=lambda _v: _BBox(_XYZ(0.0, 0.0, 0.0), _XYZ(12.0, 10.0, 9.0)),
+            )
+            room_item = types.SimpleNamespace(Element=room, Number="102", Name="Office", RoomType="", GenQty=1)
+            gen = sg.RoomSheetGen(doc, {
+                "floor": False,
+                "ceiling": False,
+                "elevations": True,
+                "sections": False,
+                "elevation_type_id": 3,
+                "offset_ft": 1.0,
+                "preview_configs": {777: cfg},
+            })
+            gen._resolved_elev_type = (3, "Interior", 4)
+            res = gen.create_room(room_item)
+
+            self.assertEqual(len(marker_positions), 1)
+            self.assertAlmostEqual(marker_positions[0][0], 8.0, places=6)
+            self.assertAlmostEqual(marker_positions[0][1], 6.5, places=6)
+            self.assertAlmostEqual(marker_positions[0][2], 0.0, places=6)
+            self.assertEqual(len(res["elevations"]), 4)
+        finally:
+            _FakeCollector.ToElements = orig_to_elements
+
     @staticmethod
     def _extract_method(src, name):
         tree = ast.parse(src)

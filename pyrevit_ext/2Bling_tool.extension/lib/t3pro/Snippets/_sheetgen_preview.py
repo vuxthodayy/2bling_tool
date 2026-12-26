@@ -234,6 +234,7 @@ class RoomPreviewConfig(object):
             self.marker_center = (float(marker_center[0]), float(marker_center[1]))
         else:
             self.marker_center = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5)
+        self.custom_marker_center = False
 
         self.crop_rect = self._default_crop_rect(self.offset_ft)
         self.custom_crop = False
@@ -274,6 +275,87 @@ class RoomPreviewConfig(object):
             out[d] = ElevationDirectionConfig(d, left, right, far, enabled=True, custom=False)
         return out
 
+    @property
+    def elev_center_x(self):
+        return float(self.marker_center[0])
+
+    @elev_center_x.setter
+    def elev_center_x(self, value):
+        self.marker_center = (float(value), float(self.marker_center[1]))
+
+    @property
+    def elev_center_y(self):
+        return float(self.marker_center[1])
+
+    @elev_center_y.setter
+    def elev_center_y(self, value):
+        self.marker_center = (float(self.marker_center[0]), float(value))
+
+    def move_elevation_center(self, new_x, new_y, min_margin_ft=MIN_EXTENT_FT):
+        """Move the elevation marker center while keeping the world-space Far Clip
+        and left/right width boundaries of ALL 4 directions (N, E, S, W) fixed.
+
+        Clamps (new_x, new_y) into the valid intersection of all 4 directions so
+        every direction retains left_extent_ft, right_extent_ft, and far_clip_ft
+        >= min_margin_ft.
+        """
+        m = max(float(min_margin_ft), 0.0)
+        cx, cy = float(self.marker_center[0]), float(self.marker_center[1])
+        req_dx = float(new_x) - cx
+        req_dy = float(new_y) - cy
+
+        min_dx = -1e18
+        max_dx = 1e18
+        min_dy = -1e18
+        max_dy = 1e18
+
+        def _apply_bound(lo, hi, coeff, bound):
+            # coeff * delta <= bound (coeff is +1.0 or -1.0)
+            if coeff > 0.0:
+                return lo, min(hi, bound)
+            if coeff < 0.0:
+                return max(lo, -bound), hi
+            return lo, hi
+
+        for d in ELEV_DIRS:
+            cfg = self.elevations[d]
+            lx, ly = DIR_LOOK[d]
+            ux, uy = DIR_RIGHT[d]
+            # left + d_u >= m   =>  -d_u <= left - m
+            # right - d_u >= m  =>  +d_u <= right - m
+            # far - d_l >= m    =>  +d_l <= far - m
+            if abs(ux) > 0.5:
+                min_dx, max_dx = _apply_bound(min_dx, max_dx, -ux, cfg.left_extent_ft - m)
+                min_dx, max_dx = _apply_bound(min_dx, max_dx, ux, cfg.right_extent_ft - m)
+            if abs(uy) > 0.5:
+                min_dy, max_dy = _apply_bound(min_dy, max_dy, -uy, cfg.left_extent_ft - m)
+                min_dy, max_dy = _apply_bound(min_dy, max_dy, uy, cfg.right_extent_ft - m)
+            if abs(lx) > 0.5:
+                min_dx, max_dx = _apply_bound(min_dx, max_dx, lx, cfg.far_clip_ft - m)
+            if abs(ly) > 0.5:
+                min_dy, max_dy = _apply_bound(min_dy, max_dy, ly, cfg.far_clip_ft - m)
+
+        dx = 0.0 if min_dx > max_dx else max(min_dx, min(max_dx, req_dx))
+        dy = 0.0 if min_dy > max_dy else max(min_dy, min(max_dy, req_dy))
+
+        cx_new = cx + dx
+        cy_new = cy + dy
+        self.marker_center = (cx_new, cy_new)
+        self.custom_marker_center = True
+
+        for d in ELEV_DIRS:
+            cfg = self.elevations[d]
+            lx, ly = DIR_LOOK[d]
+            ux, uy = DIR_RIGHT[d]
+            d_u = dx * ux + dy * uy
+            d_l = dx * lx + dy * ly
+            cfg.left_extent_ft = max(cfg.left_extent_ft + d_u, m)
+            cfg.right_extent_ft = max(cfg.right_extent_ft - d_u, m)
+            cfg.far_clip_ft = max(cfg.far_clip_ft - d_l, m)
+            cfg.custom = True
+
+        return self.marker_center
+
     # ── Crop View ──────────────────────────────────────────────────────────
     def update_crop_edge(self, edge, new_val):
         """Move one edge of crop_rect while keeping width/height >= MIN_EXTENT_FT."""
@@ -304,6 +386,9 @@ class RoomPreviewConfig(object):
     def reset_all(self, offset_ft=None):
         if offset_ft is not None:
             self.offset_ft = max(float(offset_ft), 0.0)
+        rx0, ry0, rx1, ry1 = self.room_bbox
+        self.marker_center = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5)
+        self.custom_marker_center = False
         self.crop_rect = self._default_crop_rect(self.offset_ft)
         self.custom_crop = False
         self.elevations_enabled = True
@@ -317,13 +402,14 @@ class RoomPreviewConfig(object):
         self.offset_ft = max(float(offset_ft), 0.0)
         if not self.custom_crop:
             self.crop_rect = self._default_crop_rect(self.offset_ft)
-        for d in ELEV_DIRS:
-            cfg = self.elevations[d]
-            if not cfg.custom:
-                left, right, far = self._default_dir_extents(d, self.offset_ft)
-                cfg.left_extent_ft = left
-                cfg.right_extent_ft = right
-                cfg.far_clip_ft = far
+        if not self.custom_marker_center:
+            for d in ELEV_DIRS:
+                cfg = self.elevations[d]
+                if not cfg.custom:
+                    left, right, far = self._default_dir_extents(d, self.offset_ft)
+                    cfg.left_extent_ft = left
+                    cfg.right_extent_ft = right
+                    cfg.far_clip_ft = far
         rx0, ry0, rx1, ry1 = self.room_bbox
         cy = (ry0 + ry1) * 0.5
         half_ext = self.offset_ft * 0.5
@@ -567,6 +653,7 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0,
       - {'kind': 'section_handle', 'sec_id', 'handle': 'p1'|'p2'|'far_clip'}
       - {'kind': 'elev_handle', 'dir', 'handle': 'cut_p1'|'cut_p2'|'far_clip'}
       - {'kind': 'elev_checkbox', 'dir'}
+      - {'kind': 'elev_center'}
       - {'kind': 'elev_arrow', 'dir'}
       - {'kind': 'crop_edge', 'edge': 'min_x'|'max_x'|'min_y'|'max_y'}
       - {'kind': 'section_body', 'sec_id'}
@@ -600,7 +687,7 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0,
                 if math.hypot(mx - hx, my - hy) <= tol:
                     return {'kind': 'elev_handle', 'dir': acfg.direction, 'handle': hname}
 
-    # 3 & 4. Elevation marker checkboxes and arrows
+    # 3, 4 & 5. Elevation marker checkboxes, center circle, and arrows
     if show_elevations and cfg.elevations_enabled:
         mcx, mcy = viewport.world_to_canvas(cfg.marker_center[0], cfg.marker_center[1])
         ui_pos = elevation_marker_ui_positions(mcx, mcy)
@@ -608,6 +695,8 @@ def hit_test_preview(cfg, viewport, mouse_cx, mouse_cy, tol_px=10.0,
             bx, by = ui_pos[d]['checkbox']
             if abs(mx - bx) <= max(tol * 0.9, 8.5) and abs(my - by) <= max(tol * 0.9, 8.5):
                 return {'kind': 'elev_checkbox', 'dir': d}
+        if math.hypot(mx - mcx, my - mcy) <= 10.0:
+            return {'kind': 'elev_center'}
         for d in ELEV_DIRS:
             ax, ay = ui_pos[d]['arrow']
             if math.hypot(mx - ax, my - ay) <= max(tol, 10.0):

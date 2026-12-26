@@ -886,7 +886,9 @@ class RoomSheetGen(object):
             if not cfg.elevations_enabled:
                 return
             eff_cfg = cfg
-            center = DB.XYZ(cfg.marker_center[0], cfg.marker_center[1], room_bbox.Min.Z)
+            cx = float(getattr(cfg, 'elev_center_x', cfg.marker_center[0]))
+            cy = float(getattr(cfg, 'elev_center_y', cfg.marker_center[1]))
+            center = DB.XYZ(cx, cy, room_bbox.Min.Z)
 
         enabled_map = {d.direction: d for d in eff_cfg.enabled_elevation_dirs()}
         if not enabled_map:
